@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Widget zemini — uygulamanın cam diline (GlassSurface) çekilmiş hali:
+    dikey koyu cam degrade #B814161A (%72) → #990C0E10 (%60), 16dp köşe ve
+    2.4dp beyaz gradyan rim. Rim, GlassSurface rim'i birebir: üst 0.65 →
+    0.10 (@0.25) → 0.05 (@0.75) → alt 0.35; shape-drawable <gradient> yalnız
+    3 stop desteklediğinden iki orta durak tek merkez stopta (≈0.07)
+    birleştirildi (2.4dp hairline'da fark görünmez).
+    NOT: kök sol padding 0 — kapak full-height bleed; kapak bitmap'inin sol
+    köşeleri Bridge'te 16dp yuvarlatılarak rim/köşe kesişimi uyumlanır.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Rim: 2.4dp beyaz gradyan çerçeve (GlassSurface rim stokları). -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#A6FFFFFF"
+                android:centerColor="#12FFFFFF"
+                android:endColor="#59FFFFFF" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <!-- Cam gövde: rim'in 2.4dp içerisinden başlar, köşe yarıçapı 16-2.4≈14dp. -->
+    <item
+        android:bottom="2.4dp"
+        android:left="2.4dp"
+        android:right="2.4dp"
+        android:top="2.4dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#B814161A"
+                android:endColor="#990C0E10" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</layer-list>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cihaz menüsü (launcher) simgesi (kullanıcı kararı 2026-10-06): adaptive icon
+  foreground'u yeni marka logosuna (ic_logo — oynat üçgeni + orta parmak)
+  bağlandı; zemin siyah. minSdk 26 olduğundan adaptive-icon TÜM cihazları
+  kapsar (mipmap-anydpi-v26 öncelikli). Manifest'te roundIcon da
+  @mipmap/ic_launcher'ı gösterdiğinden ayrı ic_launcher_round.xml gerekmez.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_bg" />
+    <foreground android:drawable="@drawable/ic_logo" />
+</adaptive-icon>

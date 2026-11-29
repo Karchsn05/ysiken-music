@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Marka logosu — EL KONTÜRÜ VE PARMAKLAR (REV13 Görev A):
+  ic_logo'nun dış siyah kontürü ve parmak araları.
+  Daima siyahtır, asla tint uygulanmaz. El dolgusunun üzerinde çizilir.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="720"
+    android:viewportHeight="720">
+    <group
+        android:translateX="-152"
+        android:translateY="-155">
+
+        <!-- El dış siyah kontürü -->
+        <path
+            android:pathData="M369 535V477A46 46 0 0 1 461 477V257A41.5 41.5 0 0 1 544 257V518A42 42 0 0 1 628 518V544A35.5 35.5 0 0 1 699 544V690L673 814H440C380 814 330 775 300 725C286 704 277 678 276 650C276 610 296 580 326 553C340 541 354 536 369 535Z"
+            android:strokeColor="#000000"
+            android:strokeWidth="42"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+
+        <!-- Parmak aralari ve başparmak ayrımı -->
+        <path
+            android:pathData="M461 477V539M544 518V564M628 544V594M369 535V644"
+            android:strokeColor="#000000"
+            android:strokeWidth="42"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

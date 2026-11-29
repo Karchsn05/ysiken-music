@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TEK SATIR (Nx1) medya widget'ı — YouTube Music widget'ı referans alınarak
+  yeniden düzenlendi (2026-10-27 kullanıcı kararı):
+  - Büyük albüm kapağı (yüksekliğe göre 44–70dp)
+  - Başlık + sanatçı: kapağın sağında, tam kalan genişlikte; uzun isimler
+    autoSize + ellipsize ile küçülür/kırpılır (kontrol tuşları metinden çalmaz).
+  - Kontroller metnin ALTINDA: kalp, önceki, oynat/duraklat (halkasız), sonraki, durdur.
+  - Zemin: doku yok; MediaWidgetBridge şarkı tint'iyle renklendirir.
+  - Boş durum: yalnız ortadaki uygulama logosu (metin/kontrol/progress yok).
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#171315">
+
+    <!-- Boş durum: sadece logo. -->
+    <ImageView
+        android:id="@+id/widget_empty_logo"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_logo"
+        android:importantForAccessibility="no" />
+
+    <RelativeLayout
+        android:id="@+id/widget_content_row"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingStart="10dp"
+        android:paddingEnd="6dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/widget_album_art"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_alignParentStart="true"
+            android:layout_centerVertical="true"
+            android:scaleType="centerCrop"
+            android:contentDescription="@string/cd_album_art" />
+
+        <LinearLayout
+            android:id="@+id/widget_text_controls"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_toEndOf="@id/widget_album_art"
+            android:layout_alignParentEnd="true"
+            android:layout_marginStart="12dp"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+
+            <!-- Uzun başlık: önce autoSize ile küçülür, yine sığmazsa ... ile kırpılır. -->
+            <TextView
+                android:id="@+id/txt_title"
+                android:layout_width="match_parent"
+                android:layout_height="20dp"
+                android:autoSizeMaxTextSize="15sp"
+                android:autoSizeMinTextSize="11sp"
+                android:autoSizeStepGranularity="1sp"
+                android:autoSizeTextType="uniform"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_artist"
+                android:layout_width="match_parent"
+                android:layout_height="16dp"
+                android:layout_marginTop="1dp"
+                android:autoSizeMaxTextSize="12sp"
+                android:autoSizeMinTextSize="10sp"
+                android:autoSizeStepGranularity="1sp"
+                android:autoSizeTextType="uniform"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:gravity="center_vertical"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/widget_controls_container"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/btn_favorite"
+                    android:layout_width="36dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_favorite"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_heart_outline"
+                    android:tint="#E6FFFFFF" />
+
+                <ImageButton
+                    android:id="@+id/btn_prev"
+                    android:layout_width="36dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_previous"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_skip_previous"
+                    android:tint="#E6FFFFFF" />
+
+                <!-- Oynat/duraklat: halka YOK, düz ikon. -->
+                <ImageButton
+                    android:id="@+id/btn_play_pause"
+                    android:layout_width="36dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_play_pause"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_play_filled"
+                    android:tint="#FFFFFF" />
+
+                <ImageButton
+                    android:id="@+id/btn_next"
+                    android:layout_width="36dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_next"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_skip_next"
+                    android:tint="#E6FFFFFF" />
+
+                <ImageButton
+                    android:id="@+id/btn_stop"
+                    android:layout_width="36dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_stop"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_stop_filled"
+                    android:tint="#E6FFFFFF" />
+            </LinearLayout>
+        </LinearLayout>
+    </RelativeLayout>
+
+    <!-- İnce ilerleme çizgisi: yalnız parça varsa görünür. -->
+    <ProgressBar
+        android:id="@+id/widget_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="3dp"
+        android:layout_gravity="bottom"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginBottom="3dp"
+        android:max="1000"
+        android:progress="0"
+        android:progressDrawable="@drawable/progress_liquid_horizontal"
+        android:visibility="gone" />
+</FrameLayout>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Katman 1: Yarı Saydam Derin Koyu Cam Tabanı -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_background_radius" />
+            <gradient
+                android:angle="135"
+                android:startColor="#D910131A"
+                android:centerColor="#CC161B26"
+                android:endColor="#E60B0D13"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Katman 2: Yüzey Üstü Diagonal Buzlu Yansıma (Frost Sheen) -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_background_radius" />
+            <gradient
+                android:angle="315"
+                android:startColor="#1FFFFFFF"
+                android:centerColor="#05FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <!-- Katman 3: 1.5dp Işık Kıran Specular Rim (Cam Çerçeve) -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/widget_background_radius" />
+            <stroke
+                android:width="@dimen/widget_glass_rim_width"
+                android:color="#4DFFFFFF" />
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+</layer-list>

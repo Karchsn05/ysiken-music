@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Duraklat ikonu — marka modelinde iki dikey çubuk: widget_ic_play_brand
+    ile aynı fuşya #FF007F → turkuaz #00F5D4 lineer gradyan ve beyaz neon
+    dış çizgi (1.5dp, round cap). Çubuklar stadyum biçimli (r=2.2), üçgenle
+    aynı dikey aralıkta (0.15h..0.85h); VectorDrawable gradyan fill API 24+
+    — minSdk 26 güvenli.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- İki stadyum çubuk: sol merkez x=8.5, sağ x=15.5; y 3.6..20.4. -->
+    <path android:pathData="M6.3,5.8A2.2,2.2 0 0 1 10.7,5.8L10.7,18.2A2.2,2.2 0 0 1 6.3,18.2Z M13.3,5.8A2.2,2.2 0 0 1 17.7,5.8L17.7,18.2A2.2,2.2 0 0 1 13.3,18.2Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#00F5D4"
+                android:endX="24"
+                android:endY="24"
+                android:startColor="#FF007F"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <!-- Beyaz neon dış çizgi (White @%80, 1.5dp, round cap/join). -->
+    <path
+        android:pathData="M6.3,5.8A2.2,2.2 0 0 1 10.7,5.8L10.7,18.2A2.2,2.2 0 0 1 6.3,18.2Z M13.3,5.8A2.2,2.2 0 0 1 17.7,5.8L17.7,18.2A2.2,2.2 0 0 1 13.3,18.2Z"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+</vector>

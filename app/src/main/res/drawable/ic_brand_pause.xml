@@ -1,0 +1,32 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Duraklat iki dikey çubuk ikonu (Pause bars) — Ysiken Music marka ailesi:
+    fuşya #FF007F → turkuaz #00F5D4 lineer gradyan dolgu + beyaz neon dış çizgi.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Gradyan dolgu -->
+    <path android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#00F5D4"
+                android:endX="24"
+                android:endY="24"
+                android:startColor="#FF007F"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <!-- Beyaz neon dış çizgi (White @%80, 1.5dp, round cap/join) -->
+    <path
+        android:pathData="M6,19h4V5H6v14zm8,-14v14h4V5h-4z"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+</vector>

@@ -1,0 +1,162 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 8,
+    "identityHash": "89b98662da242d5f0e9d1f3b067ba308",
+    "entities": [
+      {
+        "tableName": "songs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`videoId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `durationSec` INTEGER NOT NULL, `thumbnail` TEXT NOT NULL, `thumbnailHigh` TEXT, `localThumbPath` TEXT, `localCoverPath` TEXT, `albumId` TEXT, `albumName` TEXT, `artistBrowseId` TEXT, `liked` INTEGER NOT NULL, `likedAt` INTEGER, `downloaded` INTEGER NOT NULL, `filePath` TEXT, `fileSizeBytes` INTEGER NOT NULL, `downloadedAt` INTEGER, `playCount` INTEGER NOT NULL, `lastPlayedAt` INTEGER, `playSource` TEXT, `hidden` INTEGER NOT NULL, PRIMARY KEY(`videoId`))",
+        "fields": [
+          {"fieldPath": "videoId", "columnName": "videoId", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "artist", "columnName": "artist", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "durationSec", "columnName": "durationSec", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "thumbnail", "columnName": "thumbnail", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "thumbnailHigh", "columnName": "thumbnailHigh", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "localThumbPath", "columnName": "localThumbPath", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "localCoverPath", "columnName": "localCoverPath", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "albumId", "columnName": "albumId", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "albumName", "columnName": "albumName", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "artistBrowseId", "columnName": "artistBrowseId", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "liked", "columnName": "liked", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "likedAt", "columnName": "likedAt", "affinity": "INTEGER", "notNull": false},
+          {"fieldPath": "downloaded", "columnName": "downloaded", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "filePath", "columnName": "filePath", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "fileSizeBytes", "columnName": "fileSizeBytes", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "downloadedAt", "columnName": "downloadedAt", "affinity": "INTEGER", "notNull": false},
+          {"fieldPath": "playCount", "columnName": "playCount", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "lastPlayedAt", "columnName": "lastPlayedAt", "affinity": "INTEGER", "notNull": false},
+          {"fieldPath": "playSource", "columnName": "playSource", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "hidden", "columnName": "hidden", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": ["videoId"]
+        },
+        "indices": [
+          {
+            "name": "index_songs_artist",
+            "unique": false,
+            "columnNames": ["artist"],
+            "orders": ["ASC"],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_songs_artist` ON `${TABLE_NAME}` (`artist`)"
+          },
+          {
+            "name": "index_songs_lastPlayedAt",
+            "unique": false,
+            "columnNames": ["lastPlayedAt"],
+            "orders": ["ASC"],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_songs_lastPlayedAt` ON `${TABLE_NAME}` (`lastPlayedAt`)"
+          },
+          {
+            "name": "index_songs_liked_likedAt",
+            "unique": false,
+            "columnNames": ["liked", "likedAt"],
+            "orders": ["ASC", "ASC"],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_songs_liked_likedAt` ON `${TABLE_NAME}` (`liked`, `likedAt`)"
+          },
+          {
+            "name": "index_songs_downloaded_downloadedAt",
+            "unique": false,
+            "columnNames": ["downloaded", "downloadedAt"],
+            "orders": ["ASC", "ASC"],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_songs_downloaded_downloadedAt` ON `${TABLE_NAME}` (`downloaded`, `downloadedAt`)"
+          },
+          {
+            "name": "index_songs_playCount",
+            "unique": false,
+            "columnNames": ["playCount"],
+            "orders": ["ASC"],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_songs_playCount` ON `${TABLE_NAME}` (`playCount`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "playlists",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `autoDownload` INTEGER NOT NULL)",
+        "fields": [
+          {"fieldPath": "id", "columnName": "id", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "createdAt", "columnName": "createdAt", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "autoDownload", "columnName": "autoDownload", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": ["id"]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "playlist_songs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`playlistId` INTEGER NOT NULL, `videoId` TEXT NOT NULL, `position` INTEGER NOT NULL, PRIMARY KEY(`playlistId`, `videoId`))",
+        "fields": [
+          {"fieldPath": "playlistId", "columnName": "playlistId", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "videoId", "columnName": "videoId", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "position", "columnName": "position", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": ["playlistId", "videoId"]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "search_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`query` TEXT NOT NULL, `searchedAt` INTEGER NOT NULL, PRIMARY KEY(`query`))",
+        "fields": [
+          {"fieldPath": "query", "columnName": "query", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "searchedAt", "columnName": "searchedAt", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": ["query"]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "recognition_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`autoId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `videoId` TEXT NOT NULL, `title` TEXT NOT NULL, `artist` TEXT NOT NULL, `thumbnail` TEXT, `recognizedAt` INTEGER NOT NULL)",
+        "fields": [
+          {"fieldPath": "autoId", "columnName": "autoId", "affinity": "INTEGER", "notNull": true},
+          {"fieldPath": "videoId", "columnName": "videoId", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "title", "columnName": "title", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "artist", "columnName": "artist", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "thumbnail", "columnName": "thumbnail", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "recognizedAt", "columnName": "recognizedAt", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": ["autoId"]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "followed_artists",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`artistId` TEXT NOT NULL, `name` TEXT NOT NULL, `thumbnail` TEXT, `followedAt` INTEGER NOT NULL, PRIMARY KEY(`artistId`))",
+        "fields": [
+          {"fieldPath": "artistId", "columnName": "artistId", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "name", "columnName": "name", "affinity": "TEXT", "notNull": true},
+          {"fieldPath": "thumbnail", "columnName": "thumbnail", "affinity": "TEXT", "notNull": false},
+          {"fieldPath": "followedAt", "columnName": "followedAt", "affinity": "INTEGER", "notNull": true}
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": ["artistId"]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '89b98662da242d5f0e9d1f3b067ba308')"
+    ]
+  }
+}

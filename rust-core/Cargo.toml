@@ -1,0 +1,33 @@
+[package]
+name = "ysiken-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["ysiken music team"]
+description = "Native SIMD fuzzy search, off-heap zero-copy cache, Shazam fingerprint and YouTube cipher core for com.ysiken.music"
+
+[lib]
+name = "ysiken_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+nucleo-matcher = "0.3.1"
+parking_lot = "0.12.3"
+byteorder = "1.5.0"
+log = "0.4.21"
+memchr = "2.7"
+crc32fast = "1.4"
+base64 = "0.22"
+
+# liblog yalnız Android'de bağlanır — host testlerinin (cargo test) derlenmesi için
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true
+debug = false
+overflow-checks = false

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Faz 5a / Errata E12 — OAuth kimlik bilgileri bulut yedeğine GİRMEZ.
+
+    Android Keystore anahtarı cihaza bağlıdır; şifreli token blob'u başka bir
+    cihaza geri yüklense bile çözülemez. Yine de savunma katmanı olarak auth
+    prefs dosyaları ve ileride oluşabilecek auth dosyaları dışlanır.
+
+    RR-RELEASE-P0 — `ysiken_vk_secure.xml` (VK access token'ının Keystore
+    AES-GCM şifreli blob'u) yedek/aktarım kapsamına ALINMAZ. Ayrıca yeniden
+    indirilebilir türev dosyalar hariç tutulur: `covers/` (CoverRepairManager
+    eksik kapakları kendisi tamir eder) ve `songs/` (normalde external-files
+    altındadır; yalnız getExternalFilesDir=null fallback'inde internal filesDir'e
+    düşer — 25 MB Auto Backup kotasını patlatmasın diye emniyet dışlaması).
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="ysiken_auth_secure.xml" />
+    <exclude domain="sharedpref" path="ysiken_vk_secure.xml" />
+    <exclude domain="file" path="auth/" />
+    <exclude domain="file" path="covers/" />
+    <exclude domain="file" path="songs/" />
+</full-backup-content>

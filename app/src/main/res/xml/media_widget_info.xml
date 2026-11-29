@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Yalnızca N x 1 satır: dikey boyutlandırma kapalı (resizeMode=horizontal).
+  Bir hücre yüksekliği 64–100dp aralığında kalır; 2 satırlık (Nx2) form yok.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/widget_description"
+    android:initialLayout="@layout/widget_media_compact"
+    android:minWidth="110dp"
+    android:minHeight="64dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="64dp"
+    android:maxResizeWidth="400dp"
+    android:maxResizeHeight="100dp"
+    android:previewLayout="@layout/widget_media_compact"
+    android:resizeMode="horizontal"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen|keyguard" />

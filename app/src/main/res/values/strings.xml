@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ysiken Music</string>
+    <string name="tab_discover">Keşfet</string>
+    <string name="tab_search">Arama</string>
+    <string name="tab_library">Kitaplık</string>
+
+    <!-- Görev K — yüzen tanıma baloncuğu (overlay + QS Tile kaynakları) -->
+    <string name="overlay_bubble_cd">Sesle şarkı tanıma baloncuğu</string>
+    <string name="overlay_artwork_cd">Tanınan şarkının kapağı</string>
+    <string name="overlay_close_cd">Kapat</string>
+    <string name="overlay_error_mic">Mikrofon izni yok — Ayarlar\'dan izin ver</string>
+    <string name="overlay_error_hint">Tekrar denemek için baloncuğa dokun</string>
+    <string name="overlay_notif_channel">Yüzen Tanıma</string>
+    <string name="overlay_notif_channel_desc">Sesle şarkı tanıma baloncuğunun bildirimi</string>
+    <string name="overlay_notif_title">Baloncuk açık</string>
+    <string name="overlay_drag_close_cd">Sürükleyip buraya bırakınca baloncuğu kapat</string>
+    <string name="tile_recognition_label">Sesle Bul</string>
+
+    <!-- Görev L — yüzer söz penceresi (ekran üstü overlay servis) -->
+    <string name="overlay_lyr_root_cd">Yüzer söz penceresi</string>
+    <string name="overlay_lyr_not_playing">Şarkı çalmıyor</string>
+    <string name="overlay_lyr_track_fmt">♪ %1$s</string>
+    <string name="overlay_lyr_notif_channel">Yüzer Söz</string>
+    <string name="overlay_lyr_notif_channel_desc">Yüzer söz penceresinin bildirimi</string>
+    <string name="overlay_lyr_notif_title">Yüzer söz açık</string>
+
+    <!-- Yeni Nesil Liquid Glass Medya Widget\'ı -->
+    <string name="widget_description">Ysiken Music Medya Oynatıcı</string>
+    <string name="widget_empty_title">Ysiken Music</string>
+    <string name="widget_empty_artist">Çalmaya hazır</string>
+    <string name="cd_album_art">Albüm kapağı</string>
+    <string name="cd_favorite">Favori</string>
+    <string name="cd_play_pause">Oynat veya duraklat</string>
+    <string name="cd_stop">Durdur</string>
+    <string name="cd_next">Sonraki parça</string>
+    <string name="cd_previous">Önceki parça</string>
+
+    <!-- Kod içine yazılan arayüz metinleri kaynaklara taşındı (Aşama 5 / yerelleştirme) -->
+    <string name="close_btn">Kapat</string>
+    <string name="action_add_to_queue">Kuyruğa Ekle</string>
+    <string name="action_play_now">Şimdi Çal</string>
+    <string name="action_reject">Reddet</string>
+    <string name="action_transfer">Devret</string>
+    <string name="action_retry">Yeniden Dene</string>
+    <string name="action_back">Geri</string>
+    <string name="shelf_songs">Şarkılar</string>
+    <string name="action_clear_all">  Tümünü Temizle</string>
+    <string name="action_save_permanent">Kalıcı Kaydet</string>
+    <string name="action_clear">Temizle</string>
+    <string name="title_cache">Önbellek</string>
+    <string name="dialog_clear_cache_title">Önbellek Temizlensin mi?</string>
+    <string name="action_like">Beğen</string>
+    <string name="action_share">Paylaş</string>
+    <string name="hint_new_playlist_name">Yeni liste adı</string>
+    <string name="action_add">Ekle</string>
+    <string name="artist_already_followed">«%1$s» zaten takipte</string>
+    <string name="cd_selected">Seçili</string>
+    <string name="status_offline_unavailable">Çevrimdışı kullanılamaz</string>
+    <string name="status_downloaded">İndirildi</string>
+    <string name="action_logout">Çıkış</string>
+    <string name="action_login">Giriş</string>
+
+    <!-- YouTube Music web oturumu (WebView + çerez; OAuth client ID yok) -->
+    <string name="youtube_account_title">YouTube Music</string>
+    <string name="youtube_account_signed_out">Bağlı değil — isteğe bağlı</string>
+    <string name="youtube_account_connecting">Bağlanıyor…</string>
+    <string name="youtube_sign_in">Giriş Yap</string>
+    <string name="youtube_sign_out">Çıkış Yap</string>
+    <string name="youtube_sign_in_success">YouTube Music hesabı bağlandı</string>
+    <string name="youtube_login_title">YouTube Music Girişi</string>
+    <string name="youtube_login_subtitle">Google hesabınla giriş yap; çerezler cihazda şifreli saklanır.</string>
+    <string name="youtube_login_refresh">Yenile</string>
+    <string name="youtube_login_failed">YouTube Music oturumu alınamadı; tekrar dene.</string>
+    <string name="youtube_session_expired">YouTube Music oturumunun süresi doldu; yeniden giriş yap.</string>
+
+    <!-- Faz 5b — YouTube Music seçimli ve çift yönlü eşitleme -->
+    <string name="yt_sync_title">YouTube Music Eşitleme Kapsamı</string>
+    <string name="yt_sync_description">Hangi verilerinizin YouTube Music hesabınızla iki yönlü eşitlenmesini istiyorsunuz?</string>
+    <string name="yt_sync_liked_label">Beğenilen Şarkılar</string>
+    <string name="yt_sync_liked_desc">YouTube beğenileri cihaza aktarılır; cihazda yerel beğendiğiniz şarkılar YouTube\'da da beğenilir.</string>
+    <string name="yt_sync_artists_label">Takip Edilen Sanatçılar</string>
+    <string name="yt_sync_artists_desc">Sanatçı listeleri karşılıklı birleştirilir.</string>
+    <string name="yt_sync_playlists_label">Çalma Listeleri</string>
+    <string name="yt_sync_playlists_desc">YouTube çalma listeleriniz kitaplığınıza aktarılır.</string>
+    <string name="yt_sync_safety_note">İndirilen şarkılarınız, dinleme geçmişiniz ve cihazınızdaki yerel ses dosyaları asla etkilenmez ve silinmez.</string>
+    <string name="yt_sync_start">Eşitlemeyi Başlat</string>
+    <string name="yt_sync_cancel">Vazgeç</string>
+    <string name="yt_sync_action">Eşitle</string>
+    <string name="yt_sync_running">Eşitleniyor…</string>
+    <string name="yt_sync_no_history">Hesap bağlı — eşitlemek için Eşitle\'ye dokun</string>
+    <string name="yt_sync_no_scope_toast">Eşitlemek için en az bir veri türü seçin.</string>
+    <string name="yt_sync_partial_toast">Eşitleme kısmen tamamlandı. Yerel verileriniz korundu.</string>
+    <string name="yt_sync_failed_toast">Eşitleme başlatılamadı: %1$s</string>
+    <string name="action_grant_permission">İzin Ver</string>
+    <string name="action_start_jam">Jam Başlat</string>
+    <string name="action_join">Katıl</string>
+    <string name="action_send_link">Linki Gönder</string>
+    <string name="action_stop">Durdur</string>
+    <string name="action_leave">Ayrıl</string>
+    <string name="tile_offline_label">Ysiken Çevrimdışı</string>
+    <string name="song_not_found">Şarkı bulunamadı</string>
+    <string name="shelf_downloads">İndirilenler</string>
+    <string name="device_audio_title">Cihazdaki Şarkılar</string>
+    <string name="device_audio_permission_required">Cihazdaki ses dosyalarını listelemek için müzik ve ses erişimi gerekir. Bu izin yalnızca Android medya kitaplığındaki sesleri okumak için kullanılır.</string>
+    <string name="device_audio_permission_denied">Ses erişimi verilmedi. Erişim olmadan cihazdaki parçalar gösterilemez. İzni Ayarlar’dan açabilirsiniz.</string>
+    <string name="device_audio_grant_permission">İzin Ver</string>
+    <string name="device_audio_open_settings">Ayarları Aç</string>
+    <string name="device_audio_empty">Cihazın medya kitaplığında müzik bulunamadı.</string>
+    <string name="device_audio_error">Cihazdaki müzikler yüklenemedi. Yeniden deneyin.</string>
+    <string name="device_audio_retry">Yeniden Dene</string>
+    <string name="device_audio_loading">Cihazdaki şarkılar yükleniyor…</string>
+    <string name="device_audio_track_count">%1$d şarkı</string>
+    <string name="device_audio_unknown_artist">Bilinmeyen sanatçı</string>
+    <string name="shelf_cache_ready">Önbellekte Hazır</string>
+    <string name="shelf_frequent_offline">Sık Dinlediklerin (Çevrimdışı)</string>
+    <string name="shelf_forgotten_downloads">Unuttuğun İndirmeler</string>
+    <string name="shelf_frequent">Sık Dinlenenler</string>
+    <string name="shelf_followed">Takip Ettiklerin</string>
+    <string name="shelf_forgotten_favorites">Unuttuğun Favoriler</string>
+
+    <!-- RR-UI-FIX1 — bildirim izni ret yolunda kullanıcı bilgisi (akış bozulmaz) -->
+    <string name="notification_permission_denied_hint">Bildirim izni kapalı — medya bildirimini Ayarlar’dan açabilirsin</string>
+</resources>

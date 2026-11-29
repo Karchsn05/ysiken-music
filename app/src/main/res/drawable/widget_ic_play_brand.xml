@@ -1,0 +1,37 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Oynat ikonu — Ysiken Music marka amblemi: AppBrandLogo.kt RETRO_SYNTHWAVE
+    dalının vektör karşılığı (fuşya #FF007F → turkuaz #00F5D4 lineer gradyan
+    play üçgeni + beyaz neon dış çizgi; 1.5dp, round cap). Bu model başka
+    yüzeylerde de kullanılacağından tek başına duran temiz vektör olarak
+    yazıldı (tint'e bağlı DEĞİL). VectorDrawable gradyan fill API 24+ —
+    minSdk 26 güvenli. Üçgen koordinatları amblemle aynı oranlarda:
+    (0.22w, 0.15h) → (0.88w, 0.50h) → (0.22w, 0.85h).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Marka gradyan dolgusu: köşeden köşeye fuşya → turkuaz. -->
+    <path android:pathData="M5.28,3.6L21.12,12L5.28,20.4Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#00F5D4"
+                android:endX="24"
+                android:endY="24"
+                android:startColor="#FF007F"
+                android:startX="0"
+                android:startY="0"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <!-- Beyaz neon dış çizgi (White @%80, 1.5dp, round cap/join). -->
+    <path
+        android:pathData="M5.28,3.6L21.12,12L5.28,20.4Z"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+</vector>

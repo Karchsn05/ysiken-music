@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kapak boşken gösterilen varsayılan görsel: koyu yuvarlatılmış zemin + nota. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="10dp" />
+            <solid android:color="#FF23232B" />
+        </shape>
+    </item>
+    <item
+        android:drawable="@drawable/widget_ic_note"
+        android:gravity="center" />
+</layer-list>

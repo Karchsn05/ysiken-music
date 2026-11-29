@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Marka logosu — GLYPH KATMANI (Görev E programatik geçiş, 2026-10-06):
+  ic_logo'nun yalnız oynat üçgeni yolu (beyaz). El katmanı ic_logo_hand.xml
+  ile iki katman üst üste çizilir. REV11 E (2026-10-07) sıralama düzeltmesi
+  (kullanıcı: "katman sıralaması ters"): çizim sırası ORİJİNAL ic_logo.xml
+  ile aynıdır — GLYPH ALTTA, EL ÜSTTE (elin ortak parmağı üçgeni örter).
+  Renksiz — tema aksanı yalnız el katmanına programatik tint ile gelir.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="720"
+    android:viewportHeight="720">
+    <group
+        android:translateX="-152"
+        android:translateY="-155">
+
+        <!-- Oynat ucgeni -->
+        <path
+            android:pathData="M405,303 L750,510 L405,717 Z"
+            android:fillColor="#FFFFFF"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

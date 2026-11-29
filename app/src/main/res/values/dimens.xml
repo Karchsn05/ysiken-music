@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="widget_background_radius">24dp</dimen>
+    <dimen name="widget_inner_art_radius">16dp</dimen>
+    <dimen name="widget_glass_rim_width">1.5dp</dimen>
+</resources>

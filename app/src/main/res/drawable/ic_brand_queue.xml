@@ -1,0 +1,22 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Kuyruk ikonu — Ysiken Music marka ailesi:
+    düz beyaz çizgili müzik kuyruğu + beyaz neon dış çizgi.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Kuyruk çizgileri dolgusu -->
+    <path
+        android:pathData="M3,6h11v2.2H3V6z M3,11h11v2.2H3V11z M3,16h7v2.2H3V16z M18,5v8.2c-0.5,-0.3 -1.2,-0.4 -1.9,-0.4 -2.1,0 -3.8,1.4 -3.8,3.2s1.7,3.2 3.8,3.2 3.8,-1.4 3.8,-3.2V8h3V5h-4.9z"
+        android:fillColor="#FFFFFFFF" />
+    <!-- Beyaz neon dış çizgi -->
+    <path
+        android:pathData="M3,6h11v2.2H3V6z M3,11h11v2.2H3V11z M3,16h7v2.2H3V16z M18,5v8.2c-0.5,-0.3 -1.2,-0.4 -1.9,-0.4 -2.1,0 -3.8,1.4 -3.8,3.2s1.7,3.2 3.8,3.2 3.8,-1.4 3.8,-3.2V8h3V5h-4.9z"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.2" />
+</vector>

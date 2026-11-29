@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Medya widget'ı — TEK yüzey (1 hücre yükseklikte bar; media_widget_info
+    resizeMode=horizontal: yalnız YATAYDA boyutlanır — dikey boyutlandırma
+    2026-10-06'da kullanıcı kararıyla özelliği YOK edildi, yükseklik hep
+    1 hücre). Tüm boyutlar bu layout'a bağlanır.
+
+    Sol tarafta albüm kapağı barın TAM YÜKSEKLİĞİNE yayılır (full-height bleed,
+    kök padding'i 0): bitmap'i Bridge sol köşelerden 16dp yuvarlatılmış üretir.
+    Sağ blokta başlık + sanatçı, altında kalp/prev/play/next satırı, en altta
+    2dp progress + geçen süre Chronometer. ±10sn rew/fwd ve kuyruk tuşu YOK.
+
+    KONTROL TUŞLARI — YTM WİDGET STANDARTI (2026-10-06): tuşlar BÜYÜTÜLDÜ ve
+    satır sağ blokta DİKEY ORTALI.
+      - Oyuncu (play/pause) 48dp — YTM ~48-52dp; görsel glif 34dp (padding 7).
+      - Prev / next 40dp — YTM ~40-44dp; görsel glif 24dp (padding 8).
+      - Kalp 36dp — YTM ~36dp; görsel glif 20dp (padding 8).
+      - Tuşlar arası EŞİT aralık (4dp marginStart); satır genişliği
+        match_parent + gravity=end|center_vertical: küme YTM'deki gibi sağda,
+        "sola yatık" hali bitti. Dokunma hedefleri >= 36dp (RemoteViews'ta
+        TouchDelegate YOK; dış boyut dokunma hedefidir).
+    Vektör ikonlar 24dp viewport, tam kaplama — fitCenter ile sorunsuz
+    ölçeklenir; drawable'larda değişiklik GEREKMEZ.
+
+    DİKEY MERKEZLEME (eski 0.9/1.1 çift spacer yerine TEK ağırlıklı merkez
+    kapsayıcısı):
+      - widget_content : height=0dp + weight=1 + gravity=center_vertical —
+        metin bloğu + tuş satırı, progress satırının üstünde kalan alanda
+        DİKEY ORTALI (YTM düzeni).
+      - Progress + chrono satırı en altta kalır (mevcut davranış).
+    Bridge KODLA yükseklik/padding SET ETMEZ (setViewLayoutHeight /
+    setViewPadding hattı yok — widget yüksekliği sabit 1 hücre).
+
+    RemoteViews yüzeyi — Compose KULLANILAMAZ; yalnız destekli view'lar
+    (LinearLayout/TextView/ImageView/ImageButton/ProgressBar/Chronometer).
+    Tipografi: RetroPixel ailesi — TÜM metinler monospace. Metin/ikon/renk
+    Bridge'te set edilir; buradaki sabitler yalnız ilk çizim içindir.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_media_background"
+    android:baselineAligned="false"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- Full-height bleed: sol/sağ padding YOK. adjustViewBounds kare
+             en-boy korur (yükseklik = bar yüksekliği); maxWidth çok uzun
+             barlarda taşmayı keser. Sol köşeler bitmap maskesiyle yuvarlak. -->
+        <ImageView
+            android:id="@+id/widget_cover"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:adjustViewBounds="true"
+            android:maxWidth="100dp"
+            android:contentDescription="Albüm kapağı"
+            android:scaleType="fitCenter"
+            android:src="@drawable/widget_default_art" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <!-- Merkez kapsayıcısı: kalan yüksekliği alır (weight=1), içeriği
+                 DİKEY ORTALAR (gravity=center_vertical) — YTM standardı.
+                 Bridge buraya KODLA dokunmaz. -->
+            <LinearLayout
+                android:id="@+id/widget_content"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="vertical">
+
+                <!-- Metin bloğu: dokunuş uygulamanın açar (Bridge bindCore). -->
+                <LinearLayout
+                    android:id="@+id/widget_text"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/widget_title"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter_regular"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="Ysiken Music"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_artist"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter_regular"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="Çalmaya hazır"
+                        android:textColor="#B3FFFFFF"
+                        android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Kontrol satırı: YALNIZ kalp / prev / play-pause / next.
+                     YTM standardı: BÜYÜK tuşlar, EŞİT 4dp aralık, küme
+                     sağa dayalı (gravity=end) + satır blokta dikey ortalı. -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:baselineAligned="false"
+                    android:gravity="end|center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/widget_heart"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="@drawable/widget_btn_bg"
+                        android:contentDescription="Favori"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/widget_ic_heart_off" />
+
+                    <ImageButton
+                        android:id="@+id/widget_prev"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="4dp"
+                        android:background="@drawable/widget_btn_bg"
+                        android:contentDescription="Önceki"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/widget_ic_prev" />
+
+                    <ImageButton
+                        android:id="@+id/widget_play_pause"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="4dp"
+                        android:background="@drawable/widget_btn_bg"
+                        android:contentDescription="Oynat / Duraklat"
+                        android:padding="7dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/widget_ic_play_brand" />
+
+                    <ImageButton
+                        android:id="@+id/widget_next"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="4dp"
+                        android:background="@drawable/widget_btn_bg"
+                        android:contentDescription="Sonraki"
+                        android:padding="8dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/widget_ic_next" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- En altta: 2dp progress + geçen süre Chronometer (mevcut
+                 davranış). Kalan süre countdown yok; chrono Bridge
+                 durationMs > 0 iken VISIBLE yapar. -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ProgressBar
+                    android:id="@+id/widget_progress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp"
+                    android:layout_height="2dp"
+                    android:layout_weight="1"
+                    android:max="1000"
+                    android:progress="0"
+                    android:progressTint="#FFFFFF"
+                    android:progressBackgroundTint="#26FFFFFF" />
+
+                <Chronometer
+                    android:id="@+id/widget_chrono"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:fontFamily="@font/inter_regular"
+                    android:includeFontPadding="false"
+                    android:textColor="#B3FFFFFF"
+                    android:textSize="10sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,59 @@
+# Gradle & Build Artifacts
+.gradle/
+.kotlin/
+build/
+app/build/
+*.iml
+.idea/
+/captures
+.externalNativeBuild/
+.cxx/
+
+# Local & Secrets
+/local.properties
+/keystore.properties
+*.jks
+*.keystore
+*.key
+google-services.json
+.env
+
+# Rust Native Core
+rust-core/target/
+rust-core/.cargo/
+
+# OS / Temporary files
+*.bak
+*.log
+Thumbs.db
+.DS_Store
+
+# Large downloaded binaries
+*.msi
+*.apk
+
+# Performance dumps
+.perf/
+
+# Public repo exclusions — internal AI ops / personal artifacts
+/.agents/
+/.opencode/
+/AGENTS.md
+/PROJECT.md
+/ai_journal.md
+/gamma_msg.md
+/opencode.json
+/.graphifyignore
+/dist/
+*.aab
+/media_session_dump.txt
+/*.png
+!/ic_logo.png
+/*.py
+/docs/TEAM_ARCHITECTURE.md
+/docs/screenshots/
+
+# Graphify Knowledge Graph
+graphify-out/
+.graphifyignore
+

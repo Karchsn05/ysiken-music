@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sonuç kartı kapak zemini: 10dp köşeli; clipToOutline ile kapağı kırpar. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="10dp" />
+    <solid android:color="#22FFFFFF" />
+</shape>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  YENİ UYGULAMA LOGOSU — Ysiken Music Marka Logosu
+  Oynat üçgeni + orta parmak. Arka plansız vektör; yüzen tanıma baloncuğunun
+  ikonu (RecognitionBubbleService). El dolgusu #991616 (orijinal); baloncuğun
+  TEMA RENGİ glow halkası üzerinden gelir (service programatik üretir).
+  Açık zeminde üçgen beyaz olduğundan koyu/renkli zeminde kullan.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="720"
+    android:viewportHeight="720">
+    <group
+        android:translateX="-152"
+        android:translateY="-155">
+
+        <!-- Oynat ucgeni -->
+        <path
+            android:pathData="M405,303 L750,510 L405,717 Z"
+            android:fillColor="#FFFFFF"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="40"
+            android:strokeLineJoin="round" />
+
+        <!-- El -->
+        <path
+            android:pathData="M369 535V477A46 46 0 0 1 461 477V257A41.5 41.5 0 0 1 544 257V518A42 42 0 0 1 628 518V544A35.5 35.5 0 0 1 699 544V690L673 814H440C380 814 330 775 300 725C286 704 277 678 276 650C276 610 296 580 326 553C340 541 354 536 369 535Z"
+            android:fillColor="#991616"
+            android:strokeColor="#000000"
+            android:strokeWidth="42"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+
+        <!-- Parmak aralari -->
+        <path
+            android:pathData="M461 477V539M544 518V564M628 544V594M369 535V644"
+            android:strokeColor="#000000"
+            android:strokeWidth="42"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Sesle şarkı bulma: mikrofon kaydı (10 sn → Shazam parmak izi tanıması) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Görev K (2026-10-06): yüzen tanıma baloncuğu — overlay + özel kullanım FGS
+         (targetSdk 34 specialUse doğrulaması için subtype property'li) + mikrofonlu FGS -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- REV10 A4/G5: WRITE_EXTERNAL_STORAGE KALDIRILDI - yalnız API 26-28'de
+         geçerliydi ve runtime akışı hiç kurulmadığından "Cihaz Hafızasına
+         Aktar" o bantta daima başarısızdı; exportLegacy dalı da silindi
+         (MediaStore hattı API 29+; çağrı tarafı SDK<29'u dürüst uyarıyla keser). -->
+
+    <application
+        android:name=".MusicApp"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:localeConfig="@xml/locales_config"
+        android:theme="@style/Theme.YMusic"
+        android:enableOnBackInvokedCallback="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.YMusic.Starting"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Jam davet linki: ysiken://jam?h=<ip>&p=<port>&t=<token> -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ysiken" android:host="jam" />
+            </intent-filter>
+        </activity>
+
+        <!-- Kulaklık içi ses yakalama (MediaProjection) için şeffaf izin aktivitesi -->
+        <activity
+            android:name=".ui.recognition.RecognitionCaptureActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" />
+
+
+        <service
+            android:name=".core.player.PlaybackService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".data.downloader.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Kulaklık içi ses yakalama (AudioPlaybackCapture / MediaProjection) servisi -->
+        <service
+            android:name=".data.recognition.RecognitionCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Görev K: yüzen Shazam-tanıma baloncuğu (dokun=tanı, basılı tut=kapat) -->
+        <service
+            android:name=".service.RecognitionBubbleService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating Shazam-style song recognition bubble overlay with on-screen lyrics" />
+        </service>
+
+        <!-- Yüzer söz penceresi — X'e basılmadığı sürece ekranda kalır -->
+        <service
+            android:name=".service.LyricsOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating on-screen synced lyrics overlay window" />
+        </service>
+
+        <!-- Görev K: bildirim panelinde "Sesle Bul" kontrol tuşu -->
+        <service
+            android:name=".service.RecognitionTileService"
+            android:exported="true"
+            android:icon="@drawable/widget_ic_note"
+            android:label="@string/tile_recognition_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <!-- E.19: bildirim panelinde "Ysiken Çevrimdışı" hızlı kontrol tuşu -->
+        <service
+            android:name=".service.OfflineModeTileService"
+            android:exported="true"
+            android:icon="@drawable/widget_ic_note"
+            android:label="@string/tile_offline_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <!-- Medya widget'ı (tek yüzey 4x1/3x1: sol full-height kapak + başlık + kalp/prev/play/next,
+             RetroPixel monospace + marka gradyan play; 2x2 ve 4x2 2026-10-05 mülakatıyla silindi) -->
+        <receiver
+            android:name=".ui.widget.MediaWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/media_widget_info" />
+        </receiver>
+    </application>
+
+</manifest>
