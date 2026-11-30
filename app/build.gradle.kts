@@ -42,8 +42,8 @@ android {
         // 2026 Play kuralı: hedef API 36 zorunlu (RR-RELEASE-P0). Edge-to-edge/inset
         // uyumu mevcut; regresyon testi API 36 emülatörde yapılmalı (bkz. handoff risk listesi).
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0-lite"
+        versionCode = 2
+        versionName = "1.0.1"
     }
 
     signingConfigs {

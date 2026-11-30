@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.shape.CircleShape
@@ -364,6 +365,9 @@ fun PlaylistDetailScreen(
         val offlineReadyCount = remember(songs, downloadedIds, playableIds) {
             songs.count { downloadedIds.contains(it.videoId) || it.downloaded || playableIds.contains(it.videoId) }
         }
+        // Satır anahtarları liste kopyasından türetilir; key lambda'sı ASLA dış
+        // listeye indeksle erişmez (hızlı kaydırma + sayfalama/silme çökmesi).
+        val keyedSongs = remember(songs) { keyedSongRows(songs) { it.videoId } }
 
         // ---------- İÇERİK (cam başlığın altından kesintisiz akar) ----------
         LazyColumn(
@@ -406,11 +410,12 @@ fun PlaylistDetailScreen(
                 }
             } else {
                 items(
-                    count = songs.size,
-                    key = { songs[it].videoId },
+                    items = keyedSongs,
+                    key = { it.key },
                     contentType = { "playlist_song_row" },
-                ) { index ->
-                    val entity = songs[index]
+                ) { row ->
+                    val entity = row.item
+                    val index = row.index
                     val currentTask = activeTasksMap[entity.videoId]
                     val isItemDownloaded = downloadedIds.contains(entity.videoId) || entity.downloaded
                     val isItemDownloading = currentTask != null
