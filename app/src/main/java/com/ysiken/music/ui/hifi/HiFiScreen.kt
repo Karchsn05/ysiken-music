@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.statusBarsPadding
 import com.ysiken.music.ui.components.AppBrandLogo
 import com.ysiken.music.ui.components.GlassCard
+import com.ysiken.music.ui.components.keyedSongRows
 import com.ysiken.music.ui.components.GlassCircleButton
 import com.ysiken.music.ui.components.GlassHeaderCapsule
 import com.ysiken.music.ui.components.GlassPill
@@ -99,6 +101,9 @@ fun HiFiScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val tasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    // Arama sonuçları yeni aramada boşalabilir: satırlar anahtar taşıyan
+    // modelle beslenir, key lambda'sı `state.results[it]` OKUMAZ.
+    val keyedResults = keyedSongRows(state.results.distinctBy { it.id }) { it.id }
     val appTheme = com.ysiken.music.ui.theme.LocalAppTheme.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
@@ -226,11 +231,11 @@ fun HiFiScreen(
                                 }
                             }
                             items(
-                                count = state.results.size,
-                                key = { state.results[it].id },
+                                items = keyedResults,
+                                key = { it.key },
                                 contentType = { "hifi_result_card" },
-                            ) { index ->
-                                val item = state.results[index]
+                            ) { row ->
+                                val item = row.item
                                 // Sonuç kutusu: GlassCard(static=true) — camsız statik kutucuk
                                 // (White@RowBgAlpha 0.05 + BorderAlpha 0.30 kenarlık, ShapeCard 14dp,
                                 // iç padding 14/12). Kitaplık/Keşfet satırlarıyla tek dil;

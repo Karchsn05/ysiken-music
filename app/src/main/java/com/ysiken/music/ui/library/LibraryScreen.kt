@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,6 +124,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.ysiken.music.ui.components.AddToPlaylistDialog
 import com.ysiken.music.ui.components.EmptyState
 import com.ysiken.music.ui.components.SongItem
+import com.ysiken.music.ui.components.keyedSongRows
 import com.ysiken.music.domain.model.DownloadStatus
 import com.ysiken.music.ui.components.GlassCircleButton
 import com.ysiken.music.ui.components.GlassConfirmDialog
@@ -1590,14 +1592,10 @@ private fun SpecialListView(
             }
     }
     val mappedSongs = remember(filteredSongs) { filteredSongs.map { it.toSong() } }
-    val rowKeys = remember(filteredSongs) {
-        val seen = HashMap<String, Int>(filteredSongs.size)
-        filteredSongs.map { item ->
-            val count = seen[item.videoId] ?: 0
-            seen[item.videoId] = count + 1
-            if (count == 0) item.videoId else "rec_${count}_${item.videoId}"
-        }
-    }
+    // Satırlar anahtar taşıyan modelle beslenir: `key` lambda'sı dış listeye
+    // indeksle ERİŞMEZ. Sistem listelerinde (İndirilenler/Geçmiş/Beğenilenler)
+    // silme veya sayfalama listeyi küçültünce eski indeksle çöküyordu.
+    val keyedRows = remember(filteredSongs) { keyedSongRows(filteredSongs) { it.videoId } }
     val onPlayIndex: (Int) -> Unit = remember(mappedSongs) { { idx -> onPlay(mappedSongs, idx) } }
     val density = LocalDensity.current
     var headerHeightPx by remember { mutableIntStateOf(0) }
@@ -1619,13 +1617,14 @@ private fun SpecialListView(
                 item(key = "special_search_empty") { EmptyState("\"$q\" ile eşleşen şarkı yok") }
             } else {
                 items(
-                    count = filteredSongs.size,
-                    key = { rowKeys[it] },
+                    items = keyedRows,
+                    key = { it.key },
                     contentType = { "special_list_row" },
-                ) { index ->
-                    val entity = filteredSongs[index]
-                    val song = mappedSongs[index]
-                    val rowKey = rowKeys[index]
+                ) { row ->
+                    val index = row.index
+                    val entity = row.item
+                    val song = remember(row.key) { entity.toSong() }
+                    val rowKey = row.key
                     val isSelected by remember(entity.videoId) {
                         derivedStateOf { selectionState.value.contains(entity.videoId) }
                     }

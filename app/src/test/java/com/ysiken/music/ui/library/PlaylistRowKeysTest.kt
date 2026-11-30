@@ -1,6 +1,7 @@
 package com.ysiken.music.ui.library
 
 import org.junit.Assert.assertEquals
+import com.ysiken.music.ui.components.keyedSongRows
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,7 +38,7 @@ class PlaylistRowKeysTest {
 
         assertEquals(songs.size, keys.size)
         assertEquals(songs.size, keys.toSet().size)
-        assertEquals(listOf("dup#0", "other#1", "dup#2", "dup#3"), keys)
+        assertEquals(listOf("dup", "other", "dup#1", "dup#2"), keys)
     }
 
     @Test
@@ -59,6 +60,6 @@ class PlaylistRowKeysTest {
         shrunk.forEachIndexed { i, r -> assertEquals(i, r.index) }
         // Eski kod 300. satırı küçülmüş listede arasa çökerdi; artık getOrNull null döner.
         assertNull(shrunk.getOrNull(299))
-        assertEquals("vid300#299", full[299].key)
+        assertEquals("vid300", full[299].key)
     }
 }

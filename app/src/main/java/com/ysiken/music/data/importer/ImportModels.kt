@@ -32,7 +32,8 @@ internal fun importTruncationNotice(platform: ImportPlatform): String = when (pl
     ImportPlatform.YOUTUBE ->
         "YouTube listesinin tamamı alınamadı; yalnızca yüklenebilen parçalar içe aktarıldı."
     ImportPlatform.SPOTIFY ->
-        "Spotify embed sınırına ulaşıldı veya bazı parçalar okunamadı; liste eksik olabilir."
+        "Spotify girişsiz erişimde yalnızca ilk 100 parçayı paylaşıyor (2026 API kısıtı). " +
+            "Listenin tamamı için listeyi YouTube Music'e aktarıp YouTube bağlantısıyla içe aktar."
     ImportPlatform.DEEZER ->
         "Deezer aktarım sınırına ulaşıldı; listenin geri kalanı içe aktarılmadı."
     ImportPlatform.APPLE_MUSIC ->

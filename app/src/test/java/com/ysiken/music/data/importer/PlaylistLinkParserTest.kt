@@ -102,7 +102,7 @@ class PlaylistLinkParserTest {
     @Test
     fun `bounded playlist sources have explicit partial import notices`() {
         assertTrue(importTruncationNotice(ImportPlatform.YOUTUBE).isNotBlank())
-        assertTrue(importTruncationNotice(ImportPlatform.SPOTIFY).contains("eksik olabilir"))
+        assertTrue(importTruncationNotice(ImportPlatform.SPOTIFY).contains("100"))
         assertTrue(importTruncationNotice(ImportPlatform.DEEZER).isNotBlank())
     }
 }

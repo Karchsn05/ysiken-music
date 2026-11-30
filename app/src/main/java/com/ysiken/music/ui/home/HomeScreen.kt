@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -87,6 +88,7 @@ import com.ysiken.music.ui.cover.SongCover
 import com.ysiken.music.ui.components.AppBrandLogo
 import com.ysiken.music.ui.components.EmptyState
 import com.ysiken.music.ui.components.GlassCard
+import com.ysiken.music.ui.components.keyedSongRows
 import com.ysiken.music.ui.components.GlassCircleButton
 import com.ysiken.music.ui.components.GlassHeaderCapsule
 import com.ysiken.music.ui.components.GlassPill
@@ -123,6 +125,14 @@ fun HomeScreen(
     val downloadedIds by viewModel.downloadedIds.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
     val jamState by viewModel.jamController.state.collectAsStateWithLifecycle()
+    // Jam host listeleri misafir tarafında canlı güncellenir; satırlar anahtar
+    // taşıyan modelle beslenir (key lambda'sı delege listeye indeksle erişmez).
+    val hostLikedRows = remember(jamState.hostLikedSongs) {
+        keyedSongRows(jamState.hostLikedSongs) { it.videoId }
+    }
+    val hostRecentRows = remember(jamState.hostRecentSongs) {
+        keyedSongRows(jamState.hostRecentSongs) { it.videoId }
+    }
     val isGuest = jamState.role == com.ysiken.music.data.jam.JamController.Role.GUEST
     val hostDisplayName = jamState.hostName?.ifBlank { "DJ" } ?: "DJ"
     val appTheme = com.ysiken.music.ui.theme.LocalAppTheme.current
@@ -343,11 +353,11 @@ fun HomeScreen(
                                 }
                             } else {
                                 items(
-                                    count = jamState.hostLikedSongs.size,
-                                    key = { "host_liked_${jamState.hostLikedSongs[it].videoId}_$it" },
+                                    items = hostLikedRows,
+                                    key = { it.key },
                                     contentType = { "host_liked_row" },
-                                ) { index ->
-                                    val item = jamState.hostLikedSongs[index]
+                                ) { row ->
+                                    val item = row.item
                                     val song = remember(item.videoId) {
                                         Song(
                                             videoId = item.videoId,
@@ -495,11 +505,11 @@ fun HomeScreen(
                                 SectionTitle("${hostDisplayName}'ın Son Dinledikleri")
                             }
                             items(
-                                count = jamState.hostRecentSongs.size,
-                                key = { "host_recent_${jamState.hostRecentSongs[it].videoId}_$it" },
+                                items = hostRecentRows,
+                                key = { it.key },
                                 contentType = { "host_recent_row" },
-                            ) { index ->
-                                val item = jamState.hostRecentSongs[index]
+                            ) { row ->
+                                val item = row.item
                                 val song = remember(item.videoId) {
                                     Song(
                                         videoId = item.videoId,
