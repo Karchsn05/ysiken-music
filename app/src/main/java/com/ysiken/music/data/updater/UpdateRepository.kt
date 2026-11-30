@@ -100,56 +100,58 @@ class UpdateRepository @Inject constructor(
         // ayrıca yazar; başarısızlıkta 24 saat damgasına DOKUNULMAZ.
         settingsRepository.setLastUpdateAttemptTime(System.currentTimeMillis())
 
-        val remoteResult = service.getLatestRelease(owner, repo)
+        val remoteResult = service.getReleases(owner, repo)
         val now = System.currentTimeMillis()
 
-        remoteResult.fold(
-            onSuccess = { releaseDto ->
-                settingsRepository.setLastUpdateCheckTime(now)
-                val currentVer = BuildConfig.VERSION_NAME
-                val remoteVerString = releaseDto.tagName.trim()
+        remoteResult.exceptionOrNull()?.let { error ->
+            return@withContext Result.failure(error)
+        }
 
-                val currentSemVer = SemanticVersion.parse(currentVer)
-                val remoteSemVer = SemanticVersion.parse(remoteVerString)
+        val releaseDto = selectNewestRelease(remoteResult.getOrDefault(emptyList()))
+            ?: return@withContext Result.failure(
+                java.io.IOException("Belirtilen GitHub deposunda yayınlanan sürüm bulunamadı ($owner/$repo)"),
+            )
 
-                val isNewer = when {
-                    remoteSemVer != null && currentSemVer != null -> remoteSemVer > currentSemVer
-                    else -> remoteVerString.isNotEmpty() && remoteVerString != currentVer
-                }
+        settingsRepository.setLastUpdateCheckTime(now)
+        val currentVer = BuildConfig.VERSION_NAME
+        val remoteVerString = releaseDto.tagName.trim()
 
-                val bestAsset = selectBestAsset(releaseDto.assets)
-                val downloadUrl = bestAsset?.browserDownloadUrl.orEmpty()
-                val assetName = bestAsset?.name.orEmpty()
-                val assetSize = bestAsset?.size ?: 0L
-                val assetDigest = bestAsset?.digest
+        val currentSemVer = SemanticVersion.parse(currentVer)
+        val remoteSemVer = SemanticVersion.parse(remoteVerString)
 
-                val info = AppUpdateInfo(
-                    currentVersion = currentVer,
-                    latestVersion = remoteVerString.removePrefix("v").removePrefix("V"),
-                    releaseTitle = releaseDto.name ?: "Ysiken Music v$remoteVerString",
-                    changelog = releaseDto.body.orEmpty(),
-                    releaseUrl = releaseDto.htmlUrl,
-                    downloadUrl = downloadUrl,
-                    assetName = assetName,
-                    assetSize = assetSize,
-                    isNewer = isNewer,
-                    isPrerelease = releaseDto.prerelease,
-                    assetDigest = assetDigest,
-                )
+        val isNewer = when {
+            remoteSemVer != null && currentSemVer != null -> remoteSemVer > currentSemVer
+            else -> remoteVerString.isNotEmpty() && remoteVerString != currentVer
+        }
 
-                if (isNewer && notifyIfNew) {
-                    // Kullanıcı daha önce bu sürümü sessize almadıysa bildir
-                    if (normalizeVersionTag(settings.ignoredUpdateTag) != normalizeVersionTag(remoteVerString)) {
-                        notificationHelper.showUpdateNotification(info)
-                    }
-                }
+        val bestAsset = selectBestAsset(releaseDto.assets)
+        val downloadUrl = bestAsset?.browserDownloadUrl.orEmpty()
+        val assetName = bestAsset?.name.orEmpty()
+        val assetSize = bestAsset?.size ?: 0L
+        val assetDigest = bestAsset?.digest
 
-                Result.success(info)
-            },
-            onFailure = { error ->
-                Result.failure(error)
-            }
+        val info = AppUpdateInfo(
+            currentVersion = currentVer,
+            latestVersion = remoteVerString.removePrefix("v").removePrefix("V"),
+            releaseTitle = releaseDto.name ?: "Ysiken Music v$remoteVerString",
+            changelog = releaseDto.body.orEmpty(),
+            releaseUrl = releaseDto.htmlUrl,
+            downloadUrl = downloadUrl,
+            assetName = assetName,
+            assetSize = assetSize,
+            isNewer = isNewer,
+            isPrerelease = releaseDto.prerelease,
+            assetDigest = assetDigest,
         )
+
+        if (isNewer && notifyIfNew) {
+            // Kullanıcı daha önce bu sürümü sessize almadıysa bildir
+            if (normalizeVersionTag(settings.ignoredUpdateTag) != normalizeVersionTag(remoteVerString)) {
+                notificationHelper.showUpdateNotification(info)
+            }
+        }
+
+        Result.success(info)
     }
 
     /**

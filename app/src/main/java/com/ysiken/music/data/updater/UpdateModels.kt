@@ -153,3 +153,30 @@ data class SemanticVersion(
     private fun compareNumericIdentifiers(first: String, second: String): Int =
         first.length.compareTo(second.length).takeIf { it != 0 } ?: first.compareTo(second)
 }
+
+/**
+ * Yayın listesinden güncelleme için en uygun sürümü seçer.
+ *
+ * - Draft yayınlar ASLA seçilmez (kullanıcıya kapalıdır).
+ * - Prerelease yayınlar SEÇİLİR: bu proje test/önizleme kanalını prerelease
+ *   olarak yayınlıyor; GitHub'ın `/releases/latest` uç noktası bunları yok
+ *   saydığı için eski kod 404 alıyordu.
+ * - Semver ayrıştırılabilen yayınlar arasından en yüksek sürüm seçilir;
+ *   eşitlikte kararlı sürüm prerelease'e tercih edilir ([SemanticVersion.compareTo]).
+ * - Hiçbiri ayrıştırılamıyorsa listedeki ilk (en yeni) draft olmayan yayın döner.
+ */
+internal fun selectNewestRelease(releases: List<GitHubReleaseDto>): GitHubReleaseDto? {
+    val visible = releases.filterNot { it.draft }
+    if (visible.isEmpty()) return null
+
+    return visible
+        .mapNotNull { release -> SemanticVersion.parse(release.tagName)?.let { release to it } }
+        .maxWithOrNull(
+            compareBy<Pair<GitHubReleaseDto, SemanticVersion>> { it.second }
+                // Semver eşitse (örn. tag'ler aynı) kararlı yayın öne geçer.
+                .thenBy { if (it.first.prerelease) 0 else 1 }
+                .thenBy { it.first.publishedAt.orEmpty() },
+        )
+        ?.first
+        ?: visible.first()
+}

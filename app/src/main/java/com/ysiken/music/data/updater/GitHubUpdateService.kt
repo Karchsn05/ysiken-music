@@ -28,8 +28,18 @@ open class GitHubUpdateService @Inject constructor() {
      * GitHub Releases API üzerinden en son yayınlanan sürümü sorgular.
      * @param owner GitHub kullanıcı veya organizasyon adı (örn: "Karchsn05")
      * @param repo GitHub depo adı (örn: "ysiken-music")
+     *
+     * NOT: `/releases/latest` uç noktası **prerelease ve draft yayınları
+     * yok sayar** (GitHub dokümantasyonu). Test/önizleme kanalı prerelease
+     * olarak işaretlendiğinde bu uç nokta 404 döner ve uygulama içi güncelleme
+     * hiç görünmez. Bu yüzden liste uç noktası kullanılır; seçim
+     * [selectNewestRelease] ile yapılır.
      */
-    open suspend fun getLatestRelease(owner: String, repo: String): Result<GitHubReleaseDto> = withContext(Dispatchers.IO) {
+    open suspend fun getReleases(
+        owner: String,
+        repo: String,
+        perPage: Int = 30,
+    ): Result<List<GitHubReleaseDto>> = withContext(Dispatchers.IO) {
         val cleanOwner = owner.trim().removePrefix("/").removeSuffix("/")
         val cleanRepo = repo.trim().removePrefix("/").removeSuffix("/")
 
@@ -37,7 +47,7 @@ open class GitHubUpdateService @Inject constructor() {
             return@withContext Result.failure(IllegalArgumentException("GitHub depo sahibi veya adı boş olamaz"))
         }
 
-        val url = "https://api.github.com/repos/$cleanOwner/$cleanRepo/releases/latest"
+        val url = "https://api.github.com/repos/$cleanOwner/$cleanRepo/releases?per_page=${perPage.coerceIn(1, 100)}"
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github.v3+json")
@@ -50,8 +60,8 @@ open class GitHubUpdateService @Inject constructor() {
 
                 when {
                     response.isSuccessful -> {
-                        val release = json.decodeFromString<GitHubReleaseDto>(bodyString)
-                        Result.success(release)
+                        val releases = json.decodeFromString<List<GitHubReleaseDto>>(bodyString)
+                        Result.success(releases)
                     }
                     response.code == 404 -> {
                         Result.failure(IOException("Belirtilen GitHub deposunda yayınlanan sürüm bulunamadı ($cleanOwner/$cleanRepo)"))
@@ -68,4 +78,14 @@ open class GitHubUpdateService @Inject constructor() {
             Result.failure(e)
         }
     }
+
+    /**
+     * Tek yayın sorgusu (eski çağıranlar/testler için). Yeni güncelleme akışı
+     * prerelease'leri de gördüğü için [getReleases] kullanır.
+     */
+    open suspend fun getLatestRelease(owner: String, repo: String): Result<GitHubReleaseDto> =
+        getReleases(owner, repo, perPage = 1).mapCatching { releases ->
+            releases.firstOrNull()
+                ?: throw IOException("Belirtilen GitHub deposunda yayınlanan sürüm bulunamadı")
+        }
 }

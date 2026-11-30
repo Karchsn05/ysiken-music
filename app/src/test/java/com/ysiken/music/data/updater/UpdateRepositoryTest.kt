@@ -246,6 +246,32 @@ class UpdateRepositoryTest {
         assertNotNull(result.getOrNull())
     }
 
+    @Test
+    fun `prerelease release is visible in update check`() = runBlocking {
+        provider.releases = listOf(
+            GitHubReleaseDto(
+                tagName = "v99.0.0",
+                prerelease = true,
+                htmlUrl = "https://github.com/releases/99.0.0",
+                assets = listOf(
+                    GitHubAssetDto(
+                        name = "ysiken-music-99.0.0-arm64-v8a.apk",
+                        browserDownloadUrl = "https://github.com/releases/99/arm64.apk",
+                        size = 42L,
+                    ),
+                ),
+            ),
+        )
+
+        val update = repository.checkForUpdates(force = true).getOrNull()
+
+        assertNotNull(update)
+        assertEquals("99.0.0", update!!.latestVersion)
+        assertTrue(update.isPrerelease)
+        assertTrue(update.isNewer)
+        assertEquals("https://github.com/releases/99/arm64.apk", update.downloadUrl)
+    }
+
     private class FakePlayInstallSource(
         private val installer: String?,
     ) : PlayInstallSource(RuntimeEnvironment.getApplication()) {
@@ -257,9 +283,17 @@ class UpdateRepositoryTest {
         var result: Result<GitHubReleaseDto> =
             Result.success(GitHubReleaseDto(tagName = "1.2.3"))
 
-        override suspend fun getLatestRelease(owner: String, repo: String): Result<GitHubReleaseDto> {
+        /** Verilirse [getReleases] bu listeyi döner (prerelease senaryoları). */
+        var releases: List<GitHubReleaseDto>? = null
+
+        override suspend fun getReleases(
+            owner: String,
+            repo: String,
+            perPage: Int,
+        ): Result<List<GitHubReleaseDto>> {
             calls += 1
-            return result
+            releases?.let { return Result.success(it) }
+            return result.map { listOf(it) }
         }
     }
 }
