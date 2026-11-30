@@ -44,11 +44,11 @@ class SettingsViewModel @Inject constructor(
     val downloadedIds: StateFlow<Set<String>> = playableIndex.downloadedIds
 
     /**
-     * P1-3: Play'den kurulumda self-update kanalı kapalıdır. Kurulum kaynağı
-     * süreç ömrü boyunca değişmez; UI bunu "Play Store üzerinden güncellenir"
-     * olarak yansıtır ve güncelleme satırına tıklamada ağ çağrısı YAPMAZ.
+     * Bu dağıtımda uygulama Play Store'da yayınlanmıyor; güncelleme kanalı
+     * yalnızca GitHub Releases'tir. Ayarlar ekranı her zaman canlı denetim
+     * yapar (eski "Play Store üzerinden güncellenir" dalı kullanılmaz).
      */
-    val isPlayManaged: Boolean = !updateRepository.isSelfUpdateAllowed()
+    val isPlayManaged: Boolean = false
 
     // --- Innertube remote config (Faz 4a) ---
 

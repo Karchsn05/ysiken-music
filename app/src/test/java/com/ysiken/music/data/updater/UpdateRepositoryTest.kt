@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -157,93 +156,42 @@ class UpdateRepositoryTest {
         assertEquals(Uri.parse("https://github.com/releases/1.2.3"), intent.data)
     }
 
-    // ─────────── P1-3 (release-readiness): Play kurulumu self-update gating ───────────
-
-    /** Test başına ayrı settings + installer değeriyle kurulan repository. */
-    private class GatedRepository(
-        val repository: UpdateRepository,
-        val settings: SettingsRepository,
-    )
-
-    private fun repositoryWithInstaller(installer: String?): GatedRepository {
-        val context = RuntimeEnvironment.getApplication()
-        val perTestSettings = SettingsRepository(
-            context,
-            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
-        )
-        return GatedRepository(
-            repository = UpdateRepository(
-                context = context,
-                service = provider,
-                settingsRepository = perTestSettings,
-                notificationHelper = UpdateNotificationHelper(context),
-                installSource = FakePlayInstallSource(installer),
-            ),
-            settings = perTestSettings,
-        )
-    }
+    // ─────────── GitHub tek güncelleme kanalı (Play dağıtımı yok) ───────────
 
     @Test
-    fun `play-installed builds never contact the update service`() = runBlocking {
-        val gated = repositoryWithInstaller("com.android.vending")
-        val before = provider.calls
-
-        val result = gated.repository.checkForUpdates(force = true, notifyIfNew = true)
-
-        assertTrue(result.isSuccess)
-        assertNull(result.getOrNull())
-        assertEquals(before, provider.calls)
-        assertFalse(gated.repository.isSelfUpdateAllowed())
-    }
-
-    @Test
-    fun `play-installed builds never write the check-timestamp bookkeeping`() = runBlocking {
-        val gated = repositoryWithInstaller("com.android.vending")
-
-        gated.repository.checkForUpdates(force = true)
-
-        assertEquals(0L, gated.settings.settings.value.lastUpdateCheckTime)
-        assertEquals(0L, gated.settings.settings.value.lastUpdateAttemptTime)
-        assertEquals(0, provider.calls)
-    }
-
-    @Test
-    fun `play-installed builds cannot start an apk download`() {
-        val gated = repositoryWithInstaller("com.android.vending")
-
-        val downloadId = gated.repository.startDownload(
-            "https://github.com/Karchsn05/ysiken-music/releases/download/v99/app.apk",
-            "app.apk",
-        )
-
-        assertEquals(UpdateRepository.DOWNLOAD_DISABLED, downloadId)
-    }
-
-    @Test
-    fun `sideloaded builds keep the github channel open`() = runBlocking {
-        val gated = repositoryWithInstaller(null)
+    fun `github channel is always open`() = runBlocking {
         provider.result = Result.success(
             GitHubReleaseDto(tagName = "99.0.0", htmlUrl = "https://github.com/releases/99.0.0"),
         )
 
-        val result = gated.repository.checkForUpdates(force = true)
+        val result = repository.checkForUpdates(force = true)
 
-        assertTrue(gated.repository.isSelfUpdateAllowed())
+        assertTrue(repository.isSelfUpdateAllowed())
         assertTrue(result.isSuccess)
         assertNotNull(result.getOrNull())
+        assertEquals(1, provider.calls)
+        assertTrue(settings.settings.value.lastUpdateCheckTime > 0L)
+    }
+
+    @Test
+    fun `update check always records the attempt`() = runBlocking {
+        provider.result = Result.failure(IllegalStateException("offline"))
+
+        repository.checkForUpdates(force = true)
+
+        assertTrue(settings.settings.value.lastUpdateAttemptTime > 0L)
         assertEquals(1, provider.calls)
     }
 
     @Test
-    fun `non-play store installers are treated as sideload`() = runBlocking {
-        val gated = repositoryWithInstaller("com.other.store")
-        provider.result = Result.success(GitHubReleaseDto(tagName = "99.0.0"))
+    fun `pending update download id is persisted for auto install`() {
+        val context = RuntimeEnvironment.getApplication()
 
-        val result = gated.repository.checkForUpdates(force = true)
+        UpdateInstaller.rememberPendingDownload(context, 42L)
+        assertEquals(42L, UpdateInstaller.pendingDownloadId(context))
 
-        assertTrue(gated.repository.isSelfUpdateAllowed())
-        assertTrue(result.isSuccess)
-        assertNotNull(result.getOrNull())
+        UpdateInstaller.clearPendingDownload(context)
+        assertEquals(-1L, UpdateInstaller.pendingDownloadId(context))
     }
 
     @Test
@@ -270,12 +218,6 @@ class UpdateRepositoryTest {
         assertTrue(update.isPrerelease)
         assertTrue(update.isNewer)
         assertEquals("https://github.com/releases/99/arm64.apk", update.downloadUrl)
-    }
-
-    private class FakePlayInstallSource(
-        private val installer: String?,
-    ) : PlayInstallSource(RuntimeEnvironment.getApplication()) {
-        override fun installerPackageName(): String? = installer
     }
 
     private class FakeReleaseService : GitHubUpdateService() {

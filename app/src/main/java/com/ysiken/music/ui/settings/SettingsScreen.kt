@@ -674,11 +674,15 @@ fun SettingsScreen(
             onDismiss = viewModel::dismissUpdateDialog,
             onIgnore = viewModel::ignoreUpdate,
             onStartDownload = { url, fileName ->
-                viewModel.startDownload(url, fileName)
+                val downloadId = viewModel.startDownload(url, fileName)
                 android.widget.Toast.makeText(
                     context,
-                    "İndirme başlatıldı: $fileName",
-                    android.widget.Toast.LENGTH_SHORT,
+                    if (downloadId == -1L) {
+                        "Kurulum izni gerekli: açılan ayarda izin verip tekrar dene"
+                    } else {
+                        "İndirme başlatıldı; bitince kurulum ekranı açılacak: $fileName"
+                    },
+                    android.widget.Toast.LENGTH_LONG,
                 ).show()
             },
         )

@@ -21,6 +21,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Uygulama içi güncelleme: indirilen APK'yı kurulum ekranına taşımak için. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- REV10 A4/G5: WRITE_EXTERNAL_STORAGE KALDIRILDI - yalnız API 26-28'de
          geçerliydi ve runtime akışı hiç kurulmadığından "Cihaz Hafızasına
@@ -153,6 +155,25 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/media_widget_info" />
         </receiver>
+
+        <!-- Güncelleme APK'sı indiğinde kurulum ekranını otomatik açar. -->
+        <receiver
+            android:name=".data.updater.UpdateInstallReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
     </application>
 
 </manifest>

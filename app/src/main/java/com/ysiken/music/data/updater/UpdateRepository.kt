@@ -21,10 +21,6 @@ class UpdateRepository @Inject constructor(
     private val service: GitHubUpdateService,
     private val settingsRepository: SettingsRepository,
     private val notificationHelper: UpdateNotificationHelper,
-    // P1-3: Play kurulumunda self-update kapalı. Varsayılan değer yalnız
-    // doğrudan kurulumlarda (testler) kullanılır; Hilt beş parametrenin
-    // tamamını bağlar — PlayInstallSource kendi @Inject kurucusuyla çözülür.
-    private val installSource: PlayInstallSource = PlayInstallSource(context),
 ) {
 
     companion object {
@@ -39,16 +35,15 @@ class UpdateRepository @Inject constructor(
          */
         internal const val RETRY_BACKOFF_MILLIS = 15 * 60 * 1000L // 15 dakika
 
-        /** [startDownload] Play kurulumunda reddedildiğinde dönen değer. */
+        /** [startDownload] reddedildiğinde dönen değer (artık normalde kullanılmaz). */
         const val DOWNLOAD_DISABLED = -1L
     }
 
     /**
-     * P1-3: Self-update kanalına izin var mı? Play kurulumlarında false —
-     * güncelleme denetimi/indirmesi kapatılır. UI ileride bunu kullanıp
-     * güncelleme satırını "Play ile güncellenir" diye etiketleyebilir.
+     * GitHub güncelleme kanalı bu dağıtımda TEK kanaldır (uygulama Play
+     * Store'da yayınlanmıyor). Bu yüzden kanal her zaman açıktır.
      */
-    fun isSelfUpdateAllowed(): Boolean = !installSource.isInstalledFromPlay()
+    fun isSelfUpdateAllowed(): Boolean = true
 
     /**
      * GitHub'dan en son yayını kontrol eder ve güncel sürümle karşılaştırır.
@@ -71,14 +66,6 @@ class UpdateRepository @Inject constructor(
         force: Boolean = false,
         notifyIfNew: Boolean = false,
     ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
-        if (installSource.isInstalledFromPlay()) {
-            Log.i(
-                TAG,
-                "Update check skipped: Play-installed builds must update through Play",
-            )
-            return@withContext Result.success(null)
-        }
-
         val settings = settingsRepository.settings.first()
 
         if (!force) {
@@ -164,16 +151,12 @@ class UpdateRepository @Inject constructor(
         selectBestApkAsset(assets, Build.SUPPORTED_ABIS?.toList().orEmpty())
 
     /**
-     * Android DownloadManager ile APK indirmeyi başlatır.
-     * P1-3: Play kurulumunda reddedilir — indirme kuyruğa ALINMAZ.
-     * @return downloadId; Play kurulumunda [DOWNLOAD_DISABLED] (-1).
+     * Android DownloadManager ile APK indirmeyi başlatır; tamamlanınca
+     * [UpdateInstaller] kurulum ekranını otomatik açar.
+     * @return downloadId; kurulum izni yoksa [DOWNLOAD_DISABLED] (ayarlar açılır).
      */
     fun startDownload(downloadUrl: String, fileName: String): Long {
-        if (installSource.isInstalledFromPlay()) {
-            Log.w(
-                TAG,
-                "startDownload ignored: Play-installed builds cannot self-update",
-            )
+        if (!UpdateInstaller.ensureInstallPermission(context)) {
             return DOWNLOAD_DISABLED
         }
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -184,7 +167,9 @@ class UpdateRepository @Inject constructor(
             setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
             setMimeType("application/vnd.android.package-archive")
         }
-        return downloadManager.enqueue(request)
+        val downloadId = downloadManager.enqueue(request)
+        UpdateInstaller.rememberPendingDownload(context, downloadId)
+        return downloadId
     }
 }
 
