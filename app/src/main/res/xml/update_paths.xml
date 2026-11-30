@@ -2,4 +2,6 @@
 <paths>
     <!-- UpdateRepository.startDownload: setDestinationInExternalFilesDir(DOWNLOADS) -->
     <external-files-path name="updates" path="Download/" />
+    <!-- Eski sürümlerin public Downloads'a bıraktığı APK'lar için yedek yol -->
+    <external-path name="public_downloads" path="Download/" />
 </paths>

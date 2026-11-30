@@ -160,12 +160,18 @@ class UpdateRepository @Inject constructor(
             return DOWNLOAD_DISABLED
         }
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        // Public Downloads: dosya "Dosyalarım > İndirilenler"de görünür ve
+        // sistem kurulum ekranı doğrudan açılabilir. (Eski app-private
+        // Android/data yolu dosya yöneticisinden erişilemiyordu.)
+        runCatching { UpdateInstaller.removeExistingPublicDownload(context, fileName) }
         val request = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
             setTitle("Ysiken Music Güncellemesi")
             setDescription("$fileName indiriliyor...")
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
             setMimeType("application/vnd.android.package-archive")
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(true)
         }
         val downloadId = downloadManager.enqueue(request)
         UpdateInstaller.rememberPendingDownload(context, downloadId)
