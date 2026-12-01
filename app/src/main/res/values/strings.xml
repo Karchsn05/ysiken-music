@@ -33,6 +33,7 @@
     <string name="cd_favorite">Favori</string>
     <string name="cd_play_pause">Oynat veya duraklat</string>
     <string name="cd_stop">Durdur</string>
+    <string name="cd_close">Kapat</string>
     <string name="cd_next">Sonraki parça</string>
     <string name="cd_previous">Önceki parça</string>
 

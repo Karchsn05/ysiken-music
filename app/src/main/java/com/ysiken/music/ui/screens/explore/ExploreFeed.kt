@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.ysiken.music.domain.model.Song
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 
 // 120Hz VSYNC Motion Fluidity: Hoisted static shapes (prevents per-frame allocation churn)
 private val ExploreCardShape = RoundedCornerShape(12.dp)
@@ -89,19 +91,19 @@ fun ExploreFeedItem(
     ) {
         val context = LocalContext.current
         val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-        val thumbRequest = remember(song.thumbnail, song.videoId, context, isLowSpec) {
-            val model = when {
-                song.thumbnail.isNotBlank() -> song.thumbnail
-                song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-                else -> null
-            }
-            model?.let {
+        val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
+            song.coverModel(preferHighRes = false)
+        }
+        val thumbRequest = remember(coverModel, context, isLowSpec) {
+            coverModel?.let { model ->
                 coil.request.ImageRequest.Builder(context)
-                    .data(it)
+                    .data(model)
                     .size(if (isLowSpec) 96 else 144, if (isLowSpec) 96 else 144)
                     .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
                     .allowHardware(!isLowSpec)
                     .crossfade(false)
+                    .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
                     .build()
             }
         }
@@ -119,10 +121,13 @@ fun ExploreFeedItem(
                     cornerRadius = 8.dp,
                 )
             } else {
+                val brandLogoPainter = rememberBrandLogoCoverPainter()
                 AsyncImage(
                     model = thumbRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    error = brandLogoPainter,
+                    fallback = brandLogoPainter,
                     modifier = Modifier.size(48.dp),
                 )
             }

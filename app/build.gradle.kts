@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -34,16 +33,15 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.ysiken.music"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.ysiken.music"
         minSdk = 26
-        // 2026 Play kuralı: hedef API 36 zorunlu (RR-RELEASE-P0). Edge-to-edge/inset
-        // uyumu mevcut; regresyon testi API 36 emülatörde yapılmalı (bkz. handoff risk listesi).
-        targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.1"
+        // Android 17 / API 37 hedefi. Edge-to-edge/inset uyumu mevcut.
+        targetSdk = 37
+        versionCode = 6
+        versionName = "1.0.2"
     }
 
     signingConfigs {
@@ -82,8 +80,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // keystore.properties yoksa/eksikse null kalır → unsigned release derlemesi kırılmaz.
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            // keystore.properties varsa release signingConfig kullanılır; yoksa/eksikse debug imzasına düşer.
+            val releaseSigningConfig = signingConfigs.findByName("release")
+            signingConfig = releaseSigningConfig ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -105,9 +104,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -126,6 +122,12 @@ android {
             excludes += "/META-INF/NOTICE.md"
             excludes += "/META-INF/LICENSE.md"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 

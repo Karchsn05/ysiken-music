@@ -90,6 +90,7 @@ import com.ysiken.music.core.common.toImmutableList
 import com.ysiken.music.ui.components.OptionsSheet
 import com.ysiken.music.ui.components.keyedSongRows
 import com.ysiken.music.ui.components.SongOption
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -1127,14 +1128,17 @@ private fun PlaylistCoverCard(
         contentAlignment = Alignment.Center,
     ) {
         if (customFile != null) {
+            val brandLogoPainter = rememberBrandLogoCoverPainter()
             AsyncImage(
                 model = customFile,
                 contentDescription = "Çalma listesi kapağı",
                 contentScale = ContentScale.Crop,
+                error = brandLogoPainter,
+                fallback = brandLogoPainter,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            val coverModels = remember(coverSongs) { coverSongs.take(4).map { it.coverThumbModel() } }
+            val coverModels = remember(coverSongs) { coverSongs.take(4).map { it.coverThumbModel() }.toImmutableList() }
             PlaylistCoverMosaic(models = coverModels, modifier = Modifier.fillMaxSize())
         }
     }

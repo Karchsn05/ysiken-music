@@ -143,9 +143,9 @@
                     android:layout_width="36dp"
                     android:layout_height="match_parent"
                     android:background="?android:attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/cd_stop"
+                    android:contentDescription="@string/cd_close"
                     android:scaleType="centerInside"
-                    android:src="@drawable/ic_stop_filled"
+                    android:src="@drawable/ic_close"
                     android:tint="#E6FFFFFF" />
             </LinearLayout>
         </LinearLayout>

@@ -19,11 +19,13 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.util.Size
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -95,6 +97,12 @@ internal fun clampWidgetPosition(positionMs: Long, durationMs: Long): Long {
     val safeDuration = durationMs.coerceAtLeast(0L)
     return positionMs.coerceIn(0L, safeDuration)
 }
+
+/**
+ * Standart 4x1 (>= 220dp) ve üzeri widget genişliklerinde `X` kapatma tuşu
+ * (`btn_stop`) görünür tutulur; yalnız 2-3 hücrelik dar modda gizlenir.
+ */
+internal fun shouldShowWidgetCloseButton(widthDp: Float): Boolean = widthDp >= 220f
 
 data class LiquidPalette(
     @ColorInt val primaryDark: Int = Color.parseColor("#10131A"),
@@ -337,6 +345,55 @@ object MediaWidgetBridge {
         }
     }
 
+    /**
+     * Kullanıcı widget, bildirim veya mini oynatıcı üzerinden oturumu
+     * kapattığında widget'ı boş logo (`hasTrack = false`) durumuna sıfırlar.
+     */
+    fun clear(context: Context) {
+        val appContext = context.applicationContext
+        val emptyState = WidgetPlaybackState(hasTrack = false)
+        val generation = renderGeneration.incrementAndGet()
+        renderJob?.cancel()
+        renderJob = null
+        inFlightCoverUrl.set(null)
+        synchronized(this) {
+            lastState = emptyState
+            stateLoaded = true
+        }
+        cachedArtifacts = null
+        cachedArtifactsCoverKey = null
+        persistState(appContext)
+
+        renderJob = scope.launch {
+            try {
+                withTimeoutOrNull(STOP_RENDER_TIMEOUT_MS) {
+                    renderMutex.withLock {
+                        withContext(Dispatchers.Default) {
+                            applyFullRenderNow(appContext, emptyState, generation)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Widget temizleme render hatası: ${t.message}")
+            }
+        }
+    }
+
+    internal fun currentStateForTest(): WidgetPlaybackState = lastState
+
+    internal fun buildCompactViewsForTest(
+        context: Context,
+        widthDp: Float,
+        heightDp: Float,
+        state: WidgetPlaybackState,
+    ): RemoteViews {
+        val artifacts = artifactsFor(context, state)
+        return createCompactViews(context, widthDp, heightDp, state, artifacts)
+    }
+
+    @Volatile
+    internal var onFullRenderThreadCheckForTest: ((isMainThread: Boolean) -> Unit)? = null
+
     private fun applyFullRenderNow(
         context: Context,
         state: WidgetPlaybackState,
@@ -346,6 +403,7 @@ object MediaWidgetBridge {
         val component = ComponentName(context, MediaWidgetProvider::class.java)
         val widgetIds = manager.getAppWidgetIds(component)
         if (widgetIds == null || widgetIds.isEmpty()) return
+        onFullRenderThreadCheckForTest?.invoke(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
 
         val artifacts = artifactsFor(context, state)
         for (appWidgetId in widgetIds) {
@@ -362,6 +420,12 @@ object MediaWidgetBridge {
     }
 
     private fun artifactsFor(context: Context, state: WidgetPlaybackState): RenderArtifacts {
+        if (!state.hasTrack) {
+            return RenderArtifacts(
+                palette = LiquidPalette(),
+                roundedArt = logoBitmap(context),
+            )
+        }
         val coverKey = "${state.coverUri}|${state.albumArt?.hashCode()}"
         val cached = cachedArtifacts
         if (cached != null && cachedArtifactsCoverKey == coverKey) return cached
@@ -706,19 +770,21 @@ object MediaWidgetBridge {
         // ---- Nx1 içinde genişliğe göre sadeleşme ----
         val narrow = widthDp < 150f          // ~2 hücre: kapak + oynat
         val medium = widthDp < 220f          // ~3 hücre: kapak + başlık + prev/play/next
-        val wide = widthDp >= 320f           // ~5 hücre: kalp ve durdur da görünür
+        val wide = widthDp >= 320f           // ~5 hücre: kalp de görünür
+        val showClose = shouldShowWidgetCloseButton(widthDp) // >= 220dp (standart 4x1)
         val showArtist = heightDp >= 78f && widthDp >= 220f
 
         rv.setViewVisibility(R.id.txt_title, if (narrow) View.GONE else View.VISIBLE)
         rv.setViewVisibility(R.id.txt_artist, if (showArtist) View.VISIBLE else View.GONE)
         rv.setViewVisibility(R.id.btn_favorite, if (wide) View.VISIBLE else View.GONE)
-        rv.setViewVisibility(R.id.btn_stop, if (wide) View.VISIBLE else View.GONE)
+        rv.setViewVisibility(R.id.btn_stop, if (showClose) View.VISIBLE else View.GONE)
         rv.setViewVisibility(R.id.btn_prev, if (narrow) View.GONE else View.VISIBLE)
         rv.setViewVisibility(R.id.btn_next, if (narrow) View.GONE else View.VISIBLE)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val artSize = when {
                 narrow -> 44f
+                widthDp < 250f -> 56f
                 heightDp >= 84f -> 70f
                 else -> 56f
             }
@@ -735,6 +801,20 @@ object MediaWidgetBridge {
                 )
                 rv.setViewLayoutWidth(
                     R.id.btn_next, 30f, TypedValue.COMPLEX_UNIT_DIP
+                )
+            } else if (showClose && widthDp < 250f) {
+                // Dar 4x1 (220dp–249dp): tüm 4 kontrol + X tuşu kırpılmadan sığsın.
+                rv.setViewLayoutWidth(
+                    R.id.btn_prev, 30f, TypedValue.COMPLEX_UNIT_DIP
+                )
+                rv.setViewLayoutWidth(
+                    R.id.btn_play_pause, 32f, TypedValue.COMPLEX_UNIT_DIP
+                )
+                rv.setViewLayoutWidth(
+                    R.id.btn_next, 30f, TypedValue.COMPLEX_UNIT_DIP
+                )
+                rv.setViewLayoutWidth(
+                    R.id.btn_stop, 30f, TypedValue.COMPLEX_UNIT_DIP
                 )
             }
         }
@@ -821,9 +901,7 @@ object MediaWidgetBridge {
             if (localPath != null) {
                 decodeSampledBitmap(File(localPath), CARD_ART_SIZE_PX)
             } else if (cover.startsWith("content://")) {
-                context.contentResolver.openInputStream(Uri.parse(cover))?.use { input ->
-                    BitmapFactory.decodeStream(input)
-                }
+                decodeContentUriBitmap(context, Uri.parse(cover))
             } else if (cover.startsWith("http://") || cover.startsWith("https://")) {
                 val cached = cachedCoverFile(context, cover)
                 if (cached.exists()) {
@@ -832,6 +910,61 @@ object MediaWidgetBridge {
             } else null
         }.getOrNull()
     }
+
+    internal fun decodeContentUriBitmap(
+        context: Context,
+        uri: Uri,
+        openStream: (Uri) -> Bitmap? = { targetUri ->
+            runCatching {
+                context.contentResolver.openInputStream(targetUri)?.use { input ->
+                    BitmapFactory.decodeStream(input)
+                }
+            }.getOrNull()
+        },
+        loadPlatformThumbnail: (Uri) -> Bitmap? = { targetUri ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    context.contentResolver.loadThumbnail(targetUri, Size(128, 128), null)
+                }.getOrNull()
+            } else {
+                null
+            }
+        },
+        extractEmbedded: (Uri) -> Bitmap? = { targetUri ->
+            runCatching {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(context, targetUri)
+                    mmr.embeddedPicture?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                        decodeSampledBytes(bytes, CARD_ART_SIZE_PX)
+                    }
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }.getOrNull()
+        },
+    ): Bitmap? =
+        openStream(uri)
+            ?: loadPlatformThumbnail(uri)
+            ?: extractEmbedded(uri)
+
+    private fun decodeSampledBytes(bytes: ByteArray, targetPx: Int): Bitmap? = runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val w = boundsOpts.outWidth
+        val h = boundsOpts.outHeight
+        if (w <= 0 || h <= 0) return@runCatching null
+
+        var sample = 1
+        while (w / (sample * 2) >= targetPx && h / (sample * 2) >= targetPx) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }.getOrNull()
 
     private fun resolveLocalPath(cover: String?): String? = when {
         cover.isNullOrBlank() -> null

@@ -1,11 +1,17 @@
 package com.ysiken.music.data.downloader
 
+import android.app.Application
 import android.os.Environment
 import android.provider.MediaStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
 class StorageExporterContractTest {
 
     @Test

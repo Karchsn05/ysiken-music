@@ -103,8 +103,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.painterResource
 import coil.compose.AsyncImage
 import com.ysiken.music.R
+import com.ysiken.music.core.common.ImmutableList
+import com.ysiken.music.core.common.emptyImmutableList
 import com.ysiken.music.core.common.formatBytes
-import com.ysiken.music.core.common.toImmutableList
 import com.ysiken.music.core.common.toSong
 import com.ysiken.music.core.common.toImmutableList
 import com.ysiken.music.core.common.toSongEntity
@@ -137,6 +138,7 @@ import com.ysiken.music.ui.components.GlassTextField
 import com.ysiken.music.ui.components.GlassColors
 import com.ysiken.music.ui.components.GlassTokens
 import com.ysiken.music.ui.components.LocalGlassContentColor
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 import com.ysiken.music.ui.components.MiniSwitch
 import com.ysiken.music.ui.components.glassContentColor
 import java.io.File
@@ -1106,14 +1108,14 @@ private fun PlaylistsContent(
                     contentType = { "library_search_song" },
                 ) { idx ->
                     val match = searchSongMatches[idx]
-                    val song = match.song.toSong()
+                    val song = remember(match.song) { match.song.toSong() }
                     val isDownloaded = match.song.downloaded
                     val task = downloadTasksState.value.firstOrNull { it.videoId == song.videoId }
                     val isDownloading = task?.status == DownloadStatus.RUNNING || task?.status == DownloadStatus.QUEUED
                     val progress = task?.progress ?: 0
                     val itemOnClick = remember(idx, searchSongMatches) { { viewModel.playLibrarySearchResults(searchSongMatches, idx) } }
-                    val itemOnDownload = remember(song.videoId) { { onDownload(song) } }
-                    val itemOnOptions = remember(song.videoId) { { onOpenOptions(song) } }
+                    val itemOnDownload = remember(song, onDownload) { { onDownload(song) } }
+                    val itemOnOptions = remember(song, onOpenOptions) { { onOpenOptions(song) } }
                     SongItem(
                         song = song,
                         isDownloaded = isDownloaded,
@@ -1146,7 +1148,7 @@ private fun PlaylistsContent(
                     FlatListRow(
                         icon = Icons.Filled.PlaylistPlay,
                         coverPath = if (isCustomCoverValid) playlist.customCoverPath else null,
-                        coverModels = playlistCoverPreviews[playlist.id].orEmpty(),
+                        coverModels = playlistCoverPreviews[playlist.id] ?: emptyImmutableList(),
                         title = playlist.name,
                         onClick = { onOpenPlaylist(playlist.id) },
                         trailing = {
@@ -1264,7 +1266,7 @@ private fun PlaylistsContent(
                 FlatListRow(
                     icon = Icons.Filled.PlaylistPlay,
                     coverPath = if (isCustomCoverValid) playlist.customCoverPath else null,
-                    coverModels = playlistCoverPreviews[playlist.id].orEmpty(),
+                    coverModels = playlistCoverPreviews[playlist.id] ?: emptyImmutableList(),
                     title = playlist.name,
                     onClick = { onOpenPlaylist(playlist.id) },
                     trailing = {
@@ -1416,7 +1418,7 @@ private fun FlatListRow(
     count: Int? = null,
     enabled: Boolean = true,
     coverPath: String? = null,
-    coverModels: List<Any?> = emptyList(),
+    coverModels: ImmutableList<Any?> = emptyImmutableList(),
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -1434,10 +1436,13 @@ private fun FlatListRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (coverModel != null) {
+            val brandLogoPainter = rememberBrandLogoCoverPainter()
             AsyncImage(
                 model = coverModel,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                error = brandLogoPainter,
+                fallback = brandLogoPainter,
                 modifier = Modifier
                     .size(GlassTokens.CircleSize)
                     .clip(GlassTokens.ShapeTile),

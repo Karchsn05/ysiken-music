@@ -45,12 +45,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 import kotlinx.coroutines.flow.first
-
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-
 import kotlinx.coroutines.flow.stateIn
-
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 import androidx.compose.runtime.Immutable
 
@@ -115,6 +114,14 @@ internal fun connectivityShouldTriggerReload(
 }
 
 
+
+internal fun deduplicateHomeShelf(shelf: HomeShelf): HomeShelf {
+    val uniqueSongs = shelf.songs.distinctBy { it.videoId }
+    return if (uniqueSongs.size == shelf.songs.size) shelf else shelf.copy(songs = uniqueSongs)
+}
+
+internal fun deduplicateHomeShelves(shelves: List<HomeShelf>): List<HomeShelf> =
+    shelves.distinctBy { it.id }.map(::deduplicateHomeShelf)
 
 @HiltViewModel
 
@@ -183,6 +190,8 @@ class HomeViewModel @Inject constructor(
 
         .map { it.toSet() }
 
+        .flowOn(Dispatchers.Default)
+
         .distinctUntilChanged()
 
         .stateIn(viewModelScope, SharingStarted.Lazily, emptySet())
@@ -192,6 +201,8 @@ class HomeViewModel @Inject constructor(
     val likedIds: StateFlow<Set<String>> = libraryRepository.likedVideoIds()
 
         .map { it.toSet() }
+
+        .flowOn(Dispatchers.Default)
 
         .distinctUntilChanged()
 
@@ -315,7 +326,11 @@ class HomeViewModel @Inject constructor(
 
             try {
 
-                val shelves = homeRecommendationRepository.getHomeRecommendations(force)
+                val shelves = withContext(Dispatchers.Default) {
+
+                    deduplicateHomeShelves(homeRecommendationRepository.getHomeRecommendations(force))
+
+                }
 
                 if (feedLoadGeneration.get() != generation) return@launch
 
@@ -433,7 +448,11 @@ class HomeViewModel @Inject constructor(
 
             try {
 
-                val updated = homeRecommendationRepository.refreshShelf(shelfId)
+                val updated = withContext(Dispatchers.Default) {
+
+                    homeRecommendationRepository.refreshShelf(shelfId)?.let(::deduplicateHomeShelf)
+
+                }
 
                 if (updated != null) {
 

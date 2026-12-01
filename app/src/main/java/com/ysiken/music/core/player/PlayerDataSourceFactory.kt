@@ -116,11 +116,13 @@ class PlayerDataSourceFactory @Inject constructor(
 
     fun create(): DataSource.Factory = DataSource.Factory {
         val upstreamHttpFactory: DataSource.Factory = if (innertubeClient != null) {
-            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(innertubeClient.rawClient)
-                .setUserAgent(WEB_USER_AGENT)
+            val client = resolveStreamingHttpClient(innertubeClient)
+            androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
+                .setUserAgent(null)
         } else {
             DefaultHttpDataSource.Factory()
-                .setUserAgent(WEB_USER_AGENT)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
                 .setAllowCrossProtocolRedirects(true)
         }
         ResolvingDataSource(
@@ -141,6 +143,7 @@ class PlayerDataSourceFactory @Inject constructor(
             getAudioQualityName = { settingsRepository.settings.value.audioQuality },
             fullyCachedKeys = cacheManager::fullyCachedKeys,
             trackCacheKey = { cacheManager.trackKeys(listOf(it)) },
+            resolveUserAgent = { url -> resolveStreamUserAgent(url, innertubeClient) },
             resolutionScope = resolutionScope,
         )
     }
@@ -159,6 +162,7 @@ class PlayerDataSourceFactory @Inject constructor(
         private val getAudioQualityName: () -> String,
         private val fullyCachedKeys: (String) -> List<String>,
         private val trackCacheKey: (String) -> Unit,
+        private val resolveUserAgent: (String) -> String,
         private val resolutionScope: kotlinx.coroutines.CoroutineScope,
     ) : BaseDataSource(/* isNetwork = */ true) {
 
@@ -225,7 +229,6 @@ class PlayerDataSourceFactory @Inject constructor(
             val requestedQuality = uri.getQueryParameter("q") ?: getAudioQualityName()
 
             // OFFLINE CACHE HIT: Şarkı ExoPlayer SimpleCache içinde %100 tam mevcutsa ağa çıkmadan doğrudan önbellekten çal
-            val audioKey = PlaybackCacheKeys.audio(videoId, requestedQuality)
             val completeKeys = fullyCachedKeys(videoId)
             val cachedKey = selectFullyCachedPlaybackKey(
                 keys = completeKeys,
@@ -273,13 +276,15 @@ class PlayerDataSourceFactory @Inject constructor(
             val cacheKey = if (wantVideo) {
                 PlaybackCacheKeys.video(videoId, stream.itag)
             } else {
-                audioKey
+                PlaybackCacheKeys.audio(videoId, requestedQuality, stream.itag)
             }
+            val streamUserAgent = resolveUserAgent(stream.url)
             val resolvedSpec = DataSpec.Builder()
                 .setUri(Uri.parse(stream.url))
                 .setPosition(dataSpec.position)
                 .setLength(dataSpec.length)
-                // Cache keys retain format identity; UI/index map them back to videoId.
+                .setHttpRequestHeaders(mapOf("User-Agent" to streamUserAgent))
+                // Cache keys retain format identity (quality + itag); UI/index map them back to videoId.
                 .setKey(cacheKey)
                 .build()
 
@@ -431,6 +436,44 @@ class PlayerDataSourceFactory @Inject constructor(
             }
         }
 
+        internal fun resolveStreamingHttpClient(
+            innertubeClient: com.ysiken.music.core.network.InnertubeClient,
+        ): okhttp3.OkHttpClient {
+            return innertubeClient.streamingClient.newBuilder()
+                .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val hasCParam = !req.url.queryParameter("c").isNullOrBlank()
+                    val existingUa = req.header("User-Agent")
+                    val ua = if (hasCParam || existingUa.isNullOrBlank()) {
+                        innertubeClient.userAgentForStreamUrl(req.url.toString())
+                    } else {
+                        existingUa
+                    }
+                    chain.proceed(req.newBuilder().header("User-Agent", ua).build())
+                }
+                .build()
+        }
+
+        internal fun resolveStreamUserAgent(
+            streamUrl: String,
+            innertubeClient: com.ysiken.music.core.network.InnertubeClient?,
+        ): String {
+            if (innertubeClient != null) {
+                return innertubeClient.userAgentForStreamUrl(streamUrl)
+            }
+            val cParam = runCatching { Uri.parse(streamUrl).getQueryParameter("c") }
+                .getOrNull()
+                ?.trim()
+                ?.uppercase(java.util.Locale.US)
+            return when (cParam) {
+                "ANDROID" -> com.ysiken.music.core.network.Clients.ANDROID_NO_SDK.userAgent
+                "IOS" -> com.ysiken.music.core.network.Clients.IOS.userAgent
+                "WEB_REMIX", "WEB" -> com.ysiken.music.core.network.Clients.WEB_REMIX.userAgent
+                else -> com.ysiken.music.core.network.Clients.VISIONOS.userAgent
+            }
+        }
+
         internal fun selectFullyCachedPlaybackKey(
             keys: List<String>,
             videoId: String,
@@ -440,8 +483,10 @@ class PlayerDataSourceFactory @Inject constructor(
         ): String? {
             val valid = keys.filter { PlaybackCacheKeys.belongsTo(it, videoId) }
             val video = valid.firstOrNull { it.startsWith("video:$videoId:") }
+            val exactPrefix = "a:$videoId:$audioQuality:"
             val exactAudio = PlaybackCacheKeys.audio(videoId, audioQuality)
-            val audio = valid.firstOrNull { it == exactAudio }
+            val audio = valid.firstOrNull { it.startsWith(exactPrefix) }
+                ?: valid.firstOrNull { it == exactAudio }
                 ?: valid.firstOrNull { it == "${videoId}_$audioQuality" }
                 ?: valid.firstOrNull { it == videoId }
                 ?: if (allowFallbackAudio) {

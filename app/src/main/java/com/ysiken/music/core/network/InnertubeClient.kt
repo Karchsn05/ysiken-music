@@ -14,12 +14,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -194,6 +196,25 @@ class InnertubeClient @Inject constructor(
         .build()
 
     val rawClient: OkHttpClient get() = http
+
+    val streamingClient: OkHttpClient = http.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    fun userAgentForClientParam(cParam: String?): String =
+        when (cParam?.trim()?.uppercase(Locale.US)) {
+            "ANDROID" -> Clients.ANDROID_NO_SDK.userAgent
+            "IOS" -> Clients.IOS.userAgent
+            "WEB_REMIX", "WEB" -> Clients.WEB_REMIX.userAgent
+            else -> Clients.VISIONOS.userAgent
+        }
+
+    fun userAgentForStreamUrl(url: String): String =
+        userAgentForClientParam(url.toHttpUrlOrNull()?.queryParameter("c"))
 
     private val cachedVisitorData = java.util.concurrent.atomic.AtomicReference<String>("CgtYeEUyNG93alRHQSiW_e7VBjIKCgJUUhIEGgAgNg%3D%3D")
 

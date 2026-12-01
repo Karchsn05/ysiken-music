@@ -1,8 +1,8 @@
 [versions]
-agp = "8.13.0"
-kotlin = "2.1.20"
-ksp = "2.1.20-1.0.31"
-hilt = "2.56.2"
+agp = "9.1.1"
+kotlin = "2.2.10"
+ksp = "2.3.6"
+hilt = "2.59.2"
 hiltNavigationCompose = "1.2.0"
 coreKtx = "1.13.1"
 coreSplashscreen = "1.0.1"
@@ -13,8 +13,8 @@ composeBom = "2025.10.01"
 # Android 16 RenderThread stack overflow fix'i için 1.9.4'ten 1.9.5'e sabit
 composeUi = "1.9.5"
 navigation = "2.8.2"
-media3 = "1.4.1"
-room = "2.6.1"
+media3 = "1.9.4"
+room = "2.7.2"
 okhttp = "4.12.0"
 kotlinxSerialization = "1.7.3"
 kotlinxCoroutines = "1.9.0"
@@ -26,8 +26,8 @@ mqtt = "1.2.5"
 # Kyant0 gerçek liquid glass; 2.0.1 Compose 1.12 (AGP 9.1 + SDK 37) istediği için
 # 1.0.0'da sabitlendi (Compose 1.9 hattı).
 backdrop = "1.0.0"
-roborazzi = "1.40.0"
-robolectric = "4.14.1"
+roborazzi = "1.80.0"
+robolectric = "4.18.1"
 profileinstaller = "1.4.0"
 
 [libraries]
@@ -79,7 +79,6 @@ androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

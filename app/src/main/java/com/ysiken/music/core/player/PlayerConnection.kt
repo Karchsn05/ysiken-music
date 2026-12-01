@@ -128,6 +128,7 @@ class PlayerConnection @Inject constructor(
     private val dataSourceFactory: PlayerDataSourceFactory,
     private val playableIndex: PlayableIndex,
     private val connectivityPolicy: com.ysiken.music.core.network.ConnectivityPolicy,
+    private val playbackPersistence: com.ysiken.music.data.player.PlaybackPersistence,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val queueMutex = Mutex()
@@ -169,6 +170,13 @@ class PlayerConnection @Inject constructor(
     val controller: MediaController? get() = controllerFlow.value
 
     private val connectionMutex = Mutex()
+    private val disconnectEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    private var disconnectCheckJob: Job? = null
+    private var initialConnectJob: Job? = null
+
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
 
     /** FAZ1 — önceki-tuşu geçmiş yığını: benzersiz mediaId'ler, en yeni SONDA.
      *  Shuffle açıkken previous() "rastgele geri" yerine buradaki son şarkıya
@@ -199,19 +207,93 @@ class PlayerConnection @Inject constructor(
 
     private val controllerListener = object : MediaController.Listener {
         override fun onDisconnected(controller: MediaController) {
-            android.util.Log.w("PlayerConnection", "MediaController disconnected from PlaybackService")
-            releaseController(controller)
-            if (controllerFlow.value === controller) {
-                controllerFlow.value = null
+            handleControllerDisconnected(controller)
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun handleControllerDisconnectedForTest(disconnected: MediaController? = null) {
+        handleControllerDisconnected(disconnected)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun cancelInitialConnectForTest() {
+        initialConnectJob?.cancel()
+        initialConnectJob = null
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun isDisconnectCheckActiveForTest(): Boolean = disconnectCheckJob?.isActive == true
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedSessionStateForTest(
+        nowPlaying: NowPlaying?,
+        queue: List<QueueEntry>,
+        positionMs: Long,
+        durationMs: Long,
+        isPlaying: Boolean = true,
+    ) {
+        _nowPlaying.value = nowPlaying
+        _queue.value = queue
+        _positionMs.value = positionMs
+        _durationMs.value = durationMs
+        _isPlaying.value = isPlaying
+    }
+
+    private fun handleControllerDisconnected(disconnected: MediaController?) {
+        android.util.Log.w("PlayerConnection", "MediaController disconnected from PlaybackService")
+        releaseController(disconnected)
+        if (disconnected != null && controllerFlow.value === disconnected) {
+            controllerFlow.value = null
+        }
+        _isPlaying.value = false
+        _isBuffering.value = false
+
+        val epoch = disconnectEpoch.incrementAndGet()
+        val lastPosMs = _positionMs.value.takeIf { it > 0L }
+        val lastDurMs = _durationMs.value.takeIf { it > 0L }
+        disconnectCheckJob?.cancel()
+        disconnectCheckJob = scope.launch(ioDispatcher) {
+            val hasPersisted = playbackPersistence.hasPersistedSession() && playbackPersistence.load() != null
+            if (!isActive || disconnectEpoch.get() != epoch || controllerFlow.value != null) {
+                return@launch
             }
-            _isPlaying.value = false
-            // Servis ölmüş/yeniden başlıyor olsa bile widget "çalıyor"da kalmasın:
-            // son bilinen konum/süre ile senkron isPlaying=false render'ı.
-            com.ysiken.music.ui.widget.MediaWidgetBridge.stopNow(
-                context,
-                positionMs = _positionMs.value.takeIf { it > 0L },
-                durationMs = _durationMs.value.takeIf { it > 0L },
-            )
+            withContext(Dispatchers.Main) {
+                if (!isActive || disconnectEpoch.get() != epoch || controllerFlow.value != null) {
+                    return@withContext
+                }
+                if (!hasPersisted) {
+                    _nowPlaying.value = null
+                    _queue.value = emptyList()
+                    _positionMs.value = 0L
+                    _durationMs.value = 0L
+                    lastResolvedMediaId = null
+                    clearWidgetToEmptyState(context)
+                } else {
+                    // Servis ölmüş/yeniden başlıyor olsa bile widget "çalıyor"da kalmasın:
+                    // son bilinen konum/süre ile senkron isPlaying=false render'ı.
+                    com.ysiken.music.ui.widget.MediaWidgetBridge.stopNow(
+                        context,
+                        positionMs = lastPosMs,
+                        durationMs = lastDurMs,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Rebinds to [PlaybackService] when returning to foreground if the controller
+     * was disconnected due to idle timeout or task removal.
+     */
+    fun reconnectIfNeeded() {
+        if (controller?.isConnected == true) return
+        scope.launch {
+            try {
+                ensureConnected()
+            } catch (e: Exception) {
+                android.util.Log.w("PlayerConnection", "reconnectIfNeeded failed", e)
+            }
         }
     }
 
@@ -233,6 +315,9 @@ class PlayerConnection @Inject constructor(
                     .await()
                 builtController = newController
                 newController.addListener(listener)
+                disconnectEpoch.incrementAndGet()
+                disconnectCheckJob?.cancel()
+                disconnectCheckJob = null
                 controllerFlow.value = newController
                 refreshAll()
                 newController
@@ -244,12 +329,17 @@ class PlayerConnection @Inject constructor(
     }
 
     fun release() {
+        initialConnectJob?.cancel()
+        initialConnectJob = null
         tickerJob?.cancel()
         tickerCollectorJob?.cancel()
         tickerCollectorJob = null
         refreshJob?.cancel()
         refreshJob = null
         pendingRefreshPlan = null
+        disconnectEpoch.incrementAndGet()
+        disconnectCheckJob?.cancel()
+        disconnectCheckJob = null
         val c = controllerFlow.value
         controllerFlow.value = null
         releaseController(c)
@@ -277,7 +367,7 @@ class PlayerConnection @Inject constructor(
 
     init {
         startPositionTicker()
-        scope.launch {
+        initialConnectJob = scope.launch {
             try {
                 ensureConnected()
             } catch (e: Exception) {
@@ -546,18 +636,22 @@ class PlayerConnection @Inject constructor(
             )
             if (lastResolvedMediaId != mediaId) {
                 lastResolvedMediaId = mediaId
-                scope.launch(Dispatchers.IO) {
+                scope.launch(ioDispatcher) {
                     val coversDir = File(context.filesDir, "covers")
-                    val diskThumb = File(coversDir, "${mediaId}_thumb.jpg").takeIf { it.exists() }?.absolutePath
-                    val diskCover = File(coversDir, "${mediaId}_cover.jpg").takeIf { it.exists() }?.absolutePath
+                    val diskThumb = File(coversDir, "${mediaId}_thumb.jpg")
+                        .takeIf(::isReadableLocalFile)
+                        ?.absolutePath
+                    val diskCover = File(coversDir, "${mediaId}_cover.jpg")
+                        .takeIf(::isReadableLocalFile)
+                        ?.absolutePath
                     cachedThumbMediaId = mediaId
                     cachedThumbPath = diskThumb
                     cachedCoverMediaId = mediaId
                     cachedCoverPath = diskCover
                     val entity = libraryRepository.songById(mediaId)
                     val liked = entity?.liked ?: false
-                    val entityThumb = entity?.localThumbPath?.takeIf { File(it).exists() } ?: diskThumb
-                    val entityCover = entity?.localCoverPath?.takeIf { File(it).exists() } ?: diskCover
+                    val entityThumb = entity?.localThumbPath?.takeIf(::isReadableLocalFile) ?: diskThumb
+                    val entityCover = entity?.localCoverPath?.takeIf(::isReadableLocalFile) ?: diskCover
                     // REV11 D — yüzeydeki izlenme sayısı yalnız UZAK YTM sayısıdır:
                     // yerel entity.playCount fallback'i KALDIRILDI (kuyrukla otomatik
                     // geçişte yüzeyi kullanıcının dinleme sayısıyla kirletiyordu) ve
@@ -668,6 +762,7 @@ class PlayerConnection @Inject constructor(
         // alandan okunamayacağı için); yüzey sayısı yalnız PlayerViewModel'in
         // şarkı-başına viewCount isteğinden (applyRemotePlayCount) gelir.
         val playSongs = effectiveSongs.toList()
+        PlaybackService.notifyUserQueueCommand()
         if (controller == null) {
             android.util.Log.w("PlayerConnection", "MediaController not ready yet, queuing play after connection")
             scope.launch {
@@ -732,14 +827,44 @@ class PlayerConnection @Inject constructor(
         setShuffle(true)
     }
 
-    /** Mini bar dismiss: çalmayı durdur ve kuyruğu temizle (kullanıcı kararı). */
+    /**
+     * Mini bar dismiss & widget/notification close parity: stops playback, clears queue,
+     * wipes [PlaybackPersistence], and resets UI/widget state immediately.
+     */
     fun stopAndClear() {
+        scheduledPlayJob?.cancel()
+        disconnectEpoch.incrementAndGet()
+        disconnectCheckJob?.cancel()
+        disconnectCheckJob = null
+        PlaybackService.notifyUserQueueCommand()
         playbackHistoryCursor.clear()
-        val c = controller ?: return
-        c.stop()
-        c.clearMediaItems()
+        playbackPersistence.clear()
+
+        val c = controller
+        if (c != null && c.isConnected) {
+            runCatching {
+                c.sendCustomCommand(
+                    androidx.media3.session.SessionCommand(
+                        PlaybackService.COMMAND_CLOSE,
+                        android.os.Bundle.EMPTY,
+                    ),
+                    android.os.Bundle.EMPTY,
+                )
+            }
+            runCatching {
+                c.stop()
+                c.clearMediaItems()
+            }
+        } else {
+            clearWidgetToEmptyState(context)
+        }
+
         _nowPlaying.value = null
+        _queue.value = emptyList()
+        _positionMs.value = 0L
+        _durationMs.value = 0L
         _isPlaying.value = false
+        _isBuffering.value = false
         lastResolvedMediaId = null
     }
 
@@ -750,6 +875,7 @@ class PlayerConnection @Inject constructor(
             offlineBlockedSongEvent.tryEmit(song)
             return
         }
+        PlaybackService.notifyUserQueueCommand()
         scope.launch {
             val item = song.toMediaItem()
             queueMutex.withLock { controller?.addMediaItem(item) }
@@ -769,6 +895,7 @@ class PlayerConnection @Inject constructor(
         } else {
             songs
         }
+        PlaybackService.notifyUserQueueCommand()
         scope.launch {
             queueMutex.withLock {
                 val c = controller ?: return@withLock
@@ -795,6 +922,7 @@ class PlayerConnection @Inject constructor(
             return
         }
         val c = controller ?: return
+        PlaybackService.notifyUserQueueCommand()
         scope.launch {
             val item = song.toMediaItem()
             queueMutex.withLock {
@@ -1137,15 +1265,7 @@ class PlayerConnection @Inject constructor(
     }
 
     fun stop() {
-        scheduledPlayJob?.cancel()
-        playbackHistoryCursor.clear()
-        controller?.let { c ->
-            c.stop()
-            c.clearMediaItems()
-        }
-        _nowPlaying.value = null
-        _isPlaying.value = false
-        lastResolvedMediaId = null
+        stopAndClear()
     }
 
     fun next() {
@@ -1269,6 +1389,7 @@ class PlayerConnection @Inject constructor(
         positionMs: Long = 0L,
     ) {
         if (songs.getOrNull(startIndex) == null) return
+        PlaybackService.notifyUserQueueCommand()
         // REV11 D — ytPlayCount seed'i kaldırıldı (play() gövdesindeki notla aynı).
         scope.launch {
             try {
@@ -1292,6 +1413,7 @@ class PlayerConnection @Inject constructor(
         positionMs: Long = 0L,
     ) {
         if (songs.getOrNull(startIndex) == null) return
+        PlaybackService.notifyUserQueueCommand()
         scope.launch {
             try {
                 scheduledPlayJob?.cancel()
@@ -1450,7 +1572,7 @@ class PlayerConnection @Inject constructor(
         }
     }
 
-    private suspend fun List<Song>.toMediaItems(): List<MediaItem> = withContext(Dispatchers.IO) {
+    private suspend fun List<Song>.toMediaItems(): List<MediaItem> = withContext(ioDispatcher) {
         if (isEmpty()) return@withContext emptyList()
         val ids = map { it.videoId }
         val localEntities = ids.chunked(500).flatMap { chunk ->
@@ -1470,7 +1592,7 @@ class PlayerConnection @Inject constructor(
             Uri.fromFile(indexedFile)
         } else if (local?.downloaded == true && !local.filePath.isNullOrBlank()) {
             val localFile = File(local.filePath)
-            if (localFile.exists() && localFile.length() >= 16 * 1024L) {
+            if (localFile.exists() && localFile.isFile && localFile.length() >= 16 * 1024L) {
                 Uri.fromFile(localFile)
             } else {
                 android.util.Log.w("PlayerConnection", "Yerel dosya eksik, akışa düşülüyor: $videoId")
@@ -1479,10 +1601,12 @@ class PlayerConnection @Inject constructor(
         } else {
             streamUri
         }
-        val artworkUri = thumbnailHigh?.takeIf { it.isNotBlank() }?.let(Uri::parse)
-            ?: thumbnail.takeIf { it.isNotBlank() }?.let(Uri::parse)
-            ?: local?.localCoverPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { Uri.fromFile(File(it)) }
-            ?: local?.localThumbPath?.takeIf { it.isNotBlank() && File(it).exists() }?.let { Uri.fromFile(File(it)) }
+        val artworkUri = resolvePreferredArtworkUri(
+            localCoverPath = local?.localCoverPath,
+            localThumbPath = local?.localThumbPath,
+            thumbnailHigh = thumbnailHigh,
+            thumbnail = thumbnail,
+        )
 
         return MediaItem.Builder()
             .setMediaId(videoId)
@@ -1502,7 +1626,7 @@ class PlayerConnection @Inject constructor(
      *  REV10 A5 — "İndirildi" işaretli şarkının dosyası diskte YOKSA (kullanıcı/
      *  sistem silmiş) çalma HATASI yerine akışa düşülür (log kanıtı; açılış
      *  reconcile'u satırı da temizler). */
-    private suspend fun Song.toMediaItem(): MediaItem = withContext(Dispatchers.IO) {
+    private suspend fun Song.toMediaItem(): MediaItem = withContext(ioDispatcher) {
         val local = libraryRepository.songById(videoId)
         toMediaItemWithLocal(local)
     }
@@ -1549,5 +1673,38 @@ internal fun offlineQueueFilteredInfoOf(
         removedCount = filtered.filteredOutCount,
         totalOriginalCount = filtered.totalOriginalCount,
         playableCount = filtered.songs.size,
+    )
+}
+
+internal fun isReadableLocalFile(file: File): Boolean =
+    file.exists() && file.isFile && file.length() > 0L
+
+internal fun isReadableLocalFile(path: String): Boolean {
+    if (path.isBlank()) return false
+    return isReadableLocalFile(File(path))
+}
+
+internal fun resolvePreferredArtworkUri(
+    localCoverPath: String?,
+    localThumbPath: String?,
+    thumbnailHigh: String?,
+    thumbnail: String,
+): Uri? =
+    localCoverPath?.takeIf(::isReadableLocalFile)?.let { Uri.fromFile(File(it)) }
+        ?: localThumbPath?.takeIf(::isReadableLocalFile)?.let { Uri.fromFile(File(it)) }
+        ?: thumbnailHigh?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+        ?: thumbnail.takeIf { it.isNotBlank() }?.let(Uri::parse)
+
+internal fun clearWidgetToEmptyState(context: Context) {
+    com.ysiken.music.ui.widget.MediaWidgetBridge.update(
+        context = context,
+        title = null,
+        artist = null,
+        cover = null,
+        isPlaying = false,
+        isLiked = false,
+        positionMs = 0L,
+        durationMs = 0L,
+        nextTrackTitle = "",
     )
 }

@@ -251,6 +251,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        appViewModel.playerConnection.reconnectIfNeeded()
         // Ön plana dönüşte Innertube remote config'i tazele. Manager tarafındaki
         // 15 dk throttle sayesinde her onStart ağa çıkmaz; disk `max-age` taze
         // ise yükleme ağ denemesi yapmadan döner. Cold start ısınması MusicApp'te.

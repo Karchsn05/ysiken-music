@@ -13,6 +13,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import com.ysiken.music.core.player.PlaybackService
 import com.ysiken.music.core.player.PlayerConnection
+import com.ysiken.music.data.player.PlaybackPersistence
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @InstallIn(SingletonComponent::class)
 interface MediaWidgetEntryPoint {
     fun playerConnection(): PlayerConnection
+    fun playbackPersistence(): PlaybackPersistence
 }
 
 /**
@@ -158,12 +160,35 @@ class MediaWidgetProvider : AppWidgetProvider() {
         }
     }
 
+    private fun clearColdStopState(context: Context) {
+        val appContext = context.applicationContext
+        runCatching {
+            EntryPointAccessors.fromApplication(
+                appContext,
+                MediaWidgetEntryPoint::class.java,
+            ).playbackPersistence().clear()
+        }.onFailure {
+            runCatching { PlaybackPersistence(appContext).clear() }
+        }
+        MediaWidgetBridge.clear(appContext)
+        runCatching {
+            appContext.stopService(Intent(appContext, PlaybackService::class.java))
+        }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return
         val known = action == ACTION_PLAY_PAUSE || action == ACTION_STOP || action == ACTION_NEXT || action == ACTION_PREV ||
             action == ACTION_FAVORITE || action == ACTION_TOGGLE_FAVORITE
         if (!known) return
+
+        // API 37 FGS WIU: ACTION_STOP servis kapalıyken ASLA startForegroundService
+        // tetiklemez; doğrudan kalıcılığı ve widget durumunu temizler.
+        if (action == ACTION_STOP && !PlaybackService.isRunning) {
+            clearColdStopState(context)
+            return
+        }
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.Main).launch {
@@ -188,7 +213,8 @@ class MediaWidgetProvider : AppWidgetProvider() {
                         }
                     }
                     ACTION_STOP -> {
-                        playerConnection.stop()
+                        playerConnection.stopAndClear()
+                        MediaWidgetBridge.clear(context.applicationContext)
                     }
                     ACTION_NEXT -> {
                         playerConnection.next()
@@ -202,12 +228,16 @@ class MediaWidgetProvider : AppWidgetProvider() {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Widget komutu uygulanamadı ($action): ${t.message}")
-                // Servis soğuksa doğrudan servise intent fırlat
-                runCatching {
-                    val fallbackIntent = Intent(context, PlaybackService::class.java).apply {
-                        this.action = action
+                if (action == ACTION_STOP) {
+                    clearColdStopState(context)
+                } else {
+                    // Servis soğuksa doğrudan servise intent fırlat (yalnız playback komutları)
+                    runCatching {
+                        val fallbackIntent = Intent(context, PlaybackService::class.java).apply {
+                            this.action = action
+                        }
+                        ContextCompat.startForegroundService(context, fallbackIntent)
                     }
-                    ContextCompat.startForegroundService(context, fallbackIntent)
                 }
             } finally {
                 pendingResult.finish()

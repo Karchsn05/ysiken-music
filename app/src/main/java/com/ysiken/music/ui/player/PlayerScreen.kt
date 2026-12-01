@@ -181,6 +181,8 @@ import coil.compose.AsyncImage
 import com.ysiken.music.R
 import com.ysiken.music.core.common.formatDuration
 import com.ysiken.music.core.player.toSong
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 import com.ysiken.music.domain.model.DownloadStatus
 import com.ysiken.music.domain.model.DownloadTask
 import com.ysiken.music.ui.components.rememberReorderState
@@ -316,26 +318,26 @@ fun PlayerScreenContent(
     val isDownloaded = downloadedIds.contains(song.videoId) || song.isDownloaded
 
     val isLowSpecDevice = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-    val coverModel: Any = remember(song.videoId, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
-        song.localCoverPath?.takeIf { it.isNotBlank() }
-            ?: song.thumbnailHigh?.takeIf { it.isNotBlank() }
-            ?: com.ysiken.music.core.network.parser.highResThumbnail(song.thumbnail)
+    val activeCoverModel = remember(song.videoId, song.localCoverPath, song.localThumbPath, song.thumbnailHigh, song.thumbnail) {
+        song.coverModel(preferHighRes = true)
     }
 
-    val playerCoverRequest = remember(coverModel, context, isLowSpecDevice) {
-        coil.request.ImageRequest.Builder(context)
-            .data(coverModel)
-            // B1 — düşük segment: hero kapak 600px'e sınırlanır; tam çözünürlük
-            // (w1200 ve üzeri) decode edilmez. Normal segmentte davranış değişmez.
-            .apply {
-                if (isLowSpecDevice) {
-                    size(600, 600)
+    val playerCoverRequest = remember(activeCoverModel, context, isLowSpecDevice) {
+        activeCoverModel?.let { coverModel ->
+            coil.request.ImageRequest.Builder(context)
+                .data(coverModel)
+                // B1 — düşük segment: hero kapak 600px'e sınırlanır; tam çözünürlük
+                // (w1200 ve üzeri) decode edilmez. Normal segmentte davranış değişmez.
+                .apply {
+                    if (isLowSpecDevice) {
+                        size(600, 600)
+                    }
                 }
-            }
-            .bitmapConfig(if (isLowSpecDevice) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
-            .allowHardware(!isLowSpecDevice)
-            .crossfade(150)
-            .build()
+                .bitmapConfig(if (isLowSpecDevice) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
+                .allowHardware(!isLowSpecDevice)
+                .crossfade(150)
+                .build()
+        }
     }
 
     Box(
@@ -600,13 +602,7 @@ fun PlayerScreenContent(
                     }
                 }
             } else {
-                val hasRealCover = remember(song.thumbnail, song.thumbnailHigh, song.localCoverPath) {
-                    !song.localCoverPath.isNullOrBlank() ||
-                        !song.thumbnailHigh.isNullOrBlank() ||
-                        song.thumbnail.isNotBlank()
-                }
-                var coverLoadFailed by remember(coverModel) { mutableStateOf(false) }
-                val showFrameless = !hasRealCover || coverLoadFailed
+                val showFrameless = playerCoverRequest == null
 
                 Box(
                     modifier = Modifier
@@ -741,17 +737,17 @@ fun PlayerScreenContent(
                             cornerRadius = 24.dp,
                             frameless = true,
                         )
-                    }
-                    if (hasRealCover && !coverLoadFailed) {
+                    } else {
+                        val brandLogoPainter = rememberBrandLogoCoverPainter()
                         AsyncImage(
                             model = playerCoverRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            error = brandLogoPainter,
+                            fallback = brandLogoPainter,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(Shape24Dp),
-                            onError = { coverLoadFailed = true },
-                            onSuccess = { coverLoadFailed = false },
                         )
                     }
                     // Şarkı çözümlenirken/akış tamponlanırken dönen yükleme göstergesi
@@ -2573,17 +2569,22 @@ private fun QueueSheetContent(
                     val canReorderRow = !isGuest && displayedIndices.size == visual.items.size
                     val rowContext = LocalContext.current
                     val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-                    val queueThumbRequest = remember(entry.thumbnail, rowContext, isLowSpec) {
-                        val px = if (isLowSpec) 88 else 132
-                        coil.request.ImageRequest.Builder(rowContext)
-                            .data(com.ysiken.music.core.network.parser.lowResThumbnail(entry.thumbnail))
-                            .size(px, px)
-                            .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
-                            .allowHardware(!isLowSpec)
-                            .crossfade(false)
-                            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                            .build()
+                    val queueCoverModel = remember(entry.videoId, entry.thumbnail) {
+                        entry.coverModel()
+                    }
+                    val queueThumbRequest = remember(queueCoverModel, rowContext, isLowSpec) {
+                        queueCoverModel?.let { model ->
+                            val px = if (isLowSpec) 88 else 132
+                            coil.request.ImageRequest.Builder(rowContext)
+                                .data(model)
+                                .size(px, px)
+                                .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
+                                .allowHardware(!isLowSpec)
+                                .crossfade(false)
+                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                                .build()
+                        }
                     }
                     val formattedDuration = remember(entry.durationSec) {
                         if (entry.durationSec > 0) formatDuration(entry.durationSec) else ""
@@ -2621,17 +2622,21 @@ private fun QueueSheetContent(
                                 .clip(Shape8Dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            com.ysiken.music.ui.cover.SongCover(
-                                title = entry.title,
-                                artist = entry.artist,
-                                modifier = Modifier.fillMaxSize(),
-                                cornerRadius = 8.dp,
-                            )
-                            if (entry.thumbnail.isNotBlank()) {
+                            if (queueThumbRequest == null) {
+                                com.ysiken.music.ui.cover.SongCover(
+                                    title = entry.title,
+                                    artist = entry.artist,
+                                    modifier = Modifier.fillMaxSize(),
+                                    cornerRadius = 8.dp,
+                                )
+                            } else {
+                                val brandLogoPainter = rememberBrandLogoCoverPainter()
                                 AsyncImage(
                                     model = queueThumbRequest,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
+                                    error = brandLogoPainter,
+                                    fallback = brandLogoPainter,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

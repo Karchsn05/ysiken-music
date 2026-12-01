@@ -69,6 +69,7 @@ class AudioTagger @Inject constructor(
     private companion object {
         const val TAG = "AudioTagger"
         const val MIN_VALID_HEADER_BYTES = 12
+        val INVALID_COVER_STEM_CHARS = Regex("""[\\/:*?"<>|]""")
         val VALID_MP4_TOP_LEVEL_ATOMS = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "styp", "pdin", "uuid")
         val TAG_SUPPORTED_FORMATS = setOf(
             AudioContainerFormat.MP4,
@@ -76,6 +77,45 @@ class AudioTagger @Inject constructor(
             AudioContainerFormat.OGG,
             AudioContainerFormat.MP3,
         )
+    }
+
+    internal fun safeCoverStem(videoId: String): String =
+        videoId.replace(INVALID_COVER_STEM_CHARS, "_").ifBlank { "unknown" }
+
+    fun extractEmbeddedArtwork(file: File): ByteArray? {
+        if (!file.exists() || !file.isFile || file.length() < MIN_VALID_HEADER_BYTES) {
+            return null
+        }
+        val mmrBytes = runCatching {
+            val mmr = android.media.MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(file.absolutePath)
+                mmr.embeddedPicture?.takeIf { it.isNotEmpty() }
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrNull()
+        if (mmrBytes != null) return mmrBytes
+
+        return runCatching {
+            val format = detectContainerFormat(file) ?: return@runCatching null
+            val ext = file.extension.lowercase()
+            if (format !in TAG_SUPPORTED_FORMATS || !isExtensionCompatible(format, ext)) {
+                return@runCatching null
+            }
+            configureTagOptions()
+            val tag = if (format == AudioContainerFormat.MP4) {
+                Mp4FileReader().read(file).tag
+            } else {
+                val useOggAlias = format == AudioContainerFormat.OGG && ext == "opus"
+                if (useOggAlias) {
+                    org.jaudiotagger.audio.AudioFileIO.readAs(file, "ogg").tag
+                } else {
+                    org.jaudiotagger.audio.AudioFileIO.read(file).tag
+                }
+            }
+            tag?.firstArtwork?.binaryData?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     internal fun detectContainerFormat(file: File): AudioContainerFormat? {

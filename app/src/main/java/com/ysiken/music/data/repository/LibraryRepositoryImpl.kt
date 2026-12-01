@@ -2,6 +2,7 @@ package com.ysiken.music.data.repository
 
 import android.util.Log
 import com.ysiken.music.core.database.LibraryDao
+import com.ysiken.music.core.database.LocalCoverUpdate
 import com.ysiken.music.core.database.PlaylistCoverSongTuple
 import com.ysiken.music.core.database.PlaylistEntity
 import com.ysiken.music.core.database.SearchHistoryDao
@@ -378,6 +379,11 @@ class LibraryRepositoryImpl @Inject constructor(
         localCoverPath: String?,
         thumbnailHigh: String?,
     ) = libraryDao.updateLocalCovers(videoId, localThumbPath, localCoverPath, thumbnailHigh)
+
+    override suspend fun updateLocalCoversBatch(updates: List<LocalCoverUpdate>) {
+        if (updates.isEmpty()) return
+        libraryDao.updateLocalCoversBatch(updates)
+    }
 
     override suspend fun smartOfflineMixCandidates(
         since: Long,

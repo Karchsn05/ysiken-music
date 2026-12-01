@@ -10,9 +10,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +88,8 @@ import com.ysiken.music.R
 import com.ysiken.music.core.common.toSong
 import com.ysiken.music.domain.model.Song
 import com.ysiken.music.ui.cover.SongCover
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 import com.ysiken.music.ui.components.AppBrandLogo
 import com.ysiken.music.ui.components.EmptyState
 import com.ysiken.music.ui.components.GlassCard
@@ -123,7 +128,6 @@ fun HomeScreen(
     val feedState by viewModel.feedState.collectAsStateWithLifecycle()
     val refreshingShelfId by viewModel.refreshingShelfId.collectAsStateWithLifecycle()
     val downloadedIds by viewModel.downloadedIds.collectAsStateWithLifecycle()
-    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
     val jamState by viewModel.jamController.state.collectAsStateWithLifecycle()
     // Jam host listeleri misafir tarafında canlı güncellenir; satırlar anahtar
     // taşıyan modelle beslenir (key lambda'sı delege listeye indeksle erişmez).
@@ -136,6 +140,7 @@ fun HomeScreen(
     val isGuest = jamState.role == com.ysiken.music.data.jam.JamController.Role.GUEST
     val hostDisplayName = jamState.hostName?.ifBlank { "DJ" } ?: "DJ"
     val appTheme = com.ysiken.music.ui.theme.LocalAppTheme.current
+    val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
     var selectedHomeTab by remember { mutableIntStateOf(0) }
     var hostLikedExpanded by remember { mutableStateOf(false) }
     var expandedPlaylistIds by remember { mutableStateOf(setOf<String>()) }
@@ -640,7 +645,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    feedState.shelves.distinctBy { it.id }.forEachIndexed { index, shelf ->
+                    feedState.shelves.forEach { shelf ->
                         item(
                             key = shelf.id,
                             contentType = if (shelf.id == "quick_picks") "shelf_quick_picks" else "shelf_row",
@@ -654,15 +659,18 @@ fun HomeScreen(
                             ) {
                                 SectionTitle(shelf.title, modifier = Modifier.weight(1f, fill = false))
                                 val isRefreshingThis = refreshingShelfId == shelf.id
+                                val onRefreshShelf = remember(shelf.id, viewModel) {
+                                    { viewModel.refreshShelf(shelf.id) }
+                                }
                                 ShelfRefreshButton(
                                     title = shelf.title,
                                     isRefreshing = isRefreshingThis,
-                                    onClick = { viewModel.refreshShelf(shelf.id) },
+                                    onClick = onRefreshShelf,
                                 )
                             }
 
                             if (shelf.id == "quick_picks") {
-                                val qpSongs = remember(shelf.songs) { shelf.songs.distinctBy { it.videoId } }
+                                val qpSongs = shelf.songs
                                 // A3-1 (2026-10-13 mutabakat): 3 satır + %82 genişlik — sağdan 60-70dp
                                 // sonraki kart kabası görünsün (scroll affordance). 320dp sabiti YASAK.
                                 val qpCardWidth = screenWidth * 0.82f
@@ -696,7 +704,7 @@ fun HomeScreen(
                                     }
                                 }
                             } else {
-                                val shelfSongs = remember(shelf.songs) { shelf.songs.distinctBy { it.videoId } }
+                                val shelfSongs = shelf.songs
                                 val shelfRowState = androidx.compose.runtime.saveable.rememberSaveable(shelf.id, saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
                                     androidx.compose.foundation.lazy.LazyListState()
                                 }
@@ -711,25 +719,8 @@ fun HomeScreen(
                                         contentType = { "shelf_card" },
                                     ) { i ->
                                         val song = shelfSongs[i]
-                                        val context = androidx.compose.ui.platform.LocalContext.current
-                                        val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-                                        val localArtPath = song.localThumbPath ?: song.localCoverPath
-                                        val thumbModel: Any = remember(localArtPath, song.thumbnail, song.videoId, isLowSpec) {
-                                            val modelData: Any = when {
-                                                !localArtPath.isNullOrBlank() -> localArtPath
-                                                song.thumbnail.isNotBlank() -> if (isLowSpec) com.ysiken.music.core.network.parser.lowResThumbnail(song.thumbnail) else com.ysiken.music.core.network.parser.highResThumbnail(song.thumbnail)
-                                                song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-                                                else -> ""
-                                            }
-                                            coil.request.ImageRequest.Builder(context)
-                                                .data(modelData)
-                                                .size(if (isLowSpec) 120 else 264)
-                                                .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
-                                                .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
-                                                .crossfade(false)
-                                                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                                                .build()
+                                        val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail, isLowSpec) {
+                                            song.coverModel(preferHighRes = !isLowSpec)
                                         }
                                         val onShelfCardClick = remember(song, viewModel) {
                                             { viewModel.startRadio(song) }
@@ -737,7 +728,8 @@ fun HomeScreen(
                                         GlassMediaCard(
                                             song = song,
                                             width = peekCardWidth,
-                                            thumbModel = thumbModel,
+                                            coverModel = coverModel,
+                                            thumbPx = if (isLowSpec) 120 else 264,
                                             onClick = onShelfCardClick,
                                             modifier = Modifier,
                                             downloadedIds = downloadedIds,
@@ -760,7 +752,7 @@ fun HomeScreen(
                             contentType = { "song_row" },
                         ) { index ->
                             val entity = recentTop6[index]
-                            val song = remember(entity.videoId, entity.localThumbPath) { entity.toSong() }
+                            val song = remember(entity.videoId, entity.localThumbPath, entity.localCoverPath, entity.thumbnail, entity.thumbnailHigh, entity.title, entity.artist) { entity.toSong() }
                             val onRecentClick = remember(song.videoId, viewModel) {
                                 { viewModel.playRecentFromHome(song.videoId) }
                             }
@@ -798,26 +790,9 @@ fun HomeScreen(
                                     contentType = { "shelf_card" },
                                 ) { index ->
                                     val entity = displayedLiked[index]
-                                    val song = remember(entity.videoId, entity.localThumbPath) { entity.toSong() }
-                                    val context = androidx.compose.ui.platform.LocalContext.current
-                                    val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-                                    val localArtPath = song.localThumbPath ?: song.localCoverPath
-                                    val thumbModel: Any = remember(localArtPath, song.thumbnail, song.videoId, isLowSpec) {
-                                        val modelData: Any = when {
-                                            !localArtPath.isNullOrBlank() -> localArtPath
-                                            song.thumbnail.isNotBlank() -> com.ysiken.music.core.network.parser.lowResThumbnail(song.thumbnail)
-                                            song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-                                            else -> ""
-                                        }
-                                        coil.request.ImageRequest.Builder(context)
-                                            .data(modelData)
-                                            .size(96)
-                                            .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
-                                            .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
-                                            .crossfade(false)
-                                            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                                            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                                            .build()
+                                    val song = remember(entity.videoId, entity.localThumbPath, entity.localCoverPath, entity.thumbnail, entity.thumbnailHigh, entity.title, entity.artist) { entity.toSong() }
+                                    val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
+                                        song.coverModel(preferHighRes = false)
                                     }
                                     val onLikedClick = remember(song.videoId, viewModel) {
                                         { viewModel.playLikedFromHome(song.videoId) }
@@ -825,7 +800,8 @@ fun HomeScreen(
                                     GlassMediaCard(
                                         song = song,
                                         width = peekCardWidth,
-                                        thumbModel = thumbModel,
+                                        coverModel = coverModel,
+                                        thumbPx = 96,
                                         onClick = onLikedClick,
                                         downloadedIds = downloadedIds,
                                     )
@@ -956,25 +932,21 @@ private fun RecentSongRow(
     val playableIds = com.ysiken.music.ui.components.LocalPlayableOfflineIds.current
     val isDimmed = isOffline && !downloadedIds.contains(song.videoId) && !playableIds.contains(song.videoId)
     val context = androidx.compose.ui.platform.LocalContext.current
-    val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-    val localArtPath = song.localThumbPath ?: song.localCoverPath
-    val hasThumb = !localArtPath.isNullOrBlank() || song.thumbnail.isNotBlank() || (song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:"))
-    val thumbModel: Any = remember(localArtPath, song.thumbnail, song.videoId, isLowSpec) {
-        val modelData: Any = when {
-            !localArtPath.isNullOrBlank() -> localArtPath
-            song.thumbnail.isNotBlank() -> com.ysiken.music.core.network.parser.lowResThumbnail(song.thumbnail)
-            song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-            else -> ""
+    val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
+        song.coverModel(preferHighRes = false)
+    }
+    val thumbModel = remember(coverModel, context) {
+        coverModel?.let { modelData ->
+            coil.request.ImageRequest.Builder(context)
+                .data(modelData)
+                .size(96)
+                .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
+                .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
+                .crossfade(false)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .build()
         }
-        coil.request.ImageRequest.Builder(context)
-            .data(modelData)
-            .size(96)
-            .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
-            .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
-            .crossfade(false)
-            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-            .build()
     }
     GlassRow(
         modifier = if (isDimmed) modifier.graphicsLayer { alpha = 0.38f } else modifier,
@@ -983,19 +955,21 @@ private fun RecentSongRow(
         onClick = onClick,
         thumb = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (!hasThumb) {
+                if (thumbModel == null) {
                     SongCover(
                         title = song.title,
                         artist = song.artist,
                         modifier = Modifier.fillMaxSize(),
                         cornerRadius = 8.dp,
                     )
-                }
-                if (hasThumb) {
+                } else {
+                    val brandLogoPainter = rememberBrandLogoCoverPainter()
                     AsyncImage(
                         model = thumbModel,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        error = brandLogoPainter,
+                        fallback = brandLogoPainter,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1072,16 +1046,32 @@ private val NoOpLambda: () -> Unit = {}
 private fun GlassMediaCard(
     song: Song,
     width: androidx.compose.ui.unit.Dp,
-    thumbModel: Any,
+    coverModel: String?,
+    thumbPx: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     downloadedIds: Set<String> = emptySet(),
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isOffline = LocalOfflineMode.current
     val playableIds = com.ysiken.music.ui.components.LocalPlayableOfflineIds.current
     val isDimmed = isOffline && !downloadedIds.contains(song.videoId) && !playableIds.contains(song.videoId)
     val contentColor = LocalGlassContentColor.current
     val subtitleColor = remember(contentColor) { contentColor.copy(alpha = GlassTokens.RowSubAlpha) }
+    val thumbModel = remember(coverModel, thumbPx, context) {
+        coverModel?.let { modelData ->
+            coil.request.ImageRequest.Builder(context)
+                .data(modelData)
+                .size(thumbPx)
+                .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
+                .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
+                .crossfade(false)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .build()
+        }
+    }
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier
             .then(
@@ -1092,26 +1082,21 @@ private fun GlassMediaCard(
                 },
             )
             .width(width)
-            .clip(GlassTokens.ShapeCard)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(GlassTokens.ShapeCard),
+                .clip(GlassTokens.ShapeCard)
+                .indication(interactionSource, LocalIndication.current),
             contentAlignment = Alignment.Center,
         ) {
-            // Görsel modeli doluysa marka logosu + gradyan fallback'i çizme
-            // (kart başına ekstra vektör + shader overdraw).
-            val hasThumb = remember(thumbModel) {
-                when (thumbModel) {
-                    is coil.request.ImageRequest -> thumbModel.data.toString().isNotBlank()
-                    is String -> thumbModel.isNotBlank()
-                    else -> true
-                }
-            }
-            if (!hasThumb) {
+            if (thumbModel == null) {
                 SongCover(
                     title = song.title,
                     artist = song.artist,
@@ -1119,11 +1104,14 @@ private fun GlassMediaCard(
                     cornerRadius = 14.dp,
                 )
             } else {
+                val brandLogoPainter = rememberBrandLogoCoverPainter()
                 AsyncImage(
-                model = thumbModel,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                    model = thumbModel,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    error = brandLogoPainter,
+                    fallback = brandLogoPainter,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }

@@ -63,6 +63,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.ysiken.music.core.player.NowPlaying
 import com.ysiken.music.core.player.PlayerConnection
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -110,16 +112,14 @@ fun MiniPlayerContent(
         }
     }
 
-    val songCoverModel: Any = remember(nowPlaying.videoId, nowPlaying.localThumbPath, nowPlaying.localCoverPath, nowPlaying.thumbnail) {
-        nowPlaying.localThumbPath?.takeIf { it.isNotBlank() }
-            ?: nowPlaying.localCoverPath?.takeIf { it.isNotBlank() }
-            ?: com.ysiken.music.core.network.parser.lowResThumbnail(nowPlaying.thumbnail)
+    val songCoverModel = remember(nowPlaying.videoId, nowPlaying.localThumbPath, nowPlaying.localCoverPath, nowPlaying.thumbnail, nowPlaying.thumbnailHigh) {
+        nowPlaying.coverModel(preferHighRes = false)
     }
-    val nextCoverModel: Any? = remember(nextSong?.videoId, nextSong?.thumbnail) {
-        nextSong?.let { com.ysiken.music.core.network.parser.lowResThumbnail(it.thumbnail) }
+    val nextCoverModel = remember(nextSong?.videoId, nextSong?.thumbnail) {
+        nextSong?.coverModel()
     }
-    val prevCoverModel: Any? = remember(prevSong?.videoId, prevSong?.thumbnail) {
-        prevSong?.let { com.ysiken.music.core.network.parser.lowResThumbnail(it.thumbnail) }
+    val prevCoverModel = remember(prevSong?.videoId, prevSong?.thumbnail) {
+        prevSong?.coverModel()
     }
     val onTogglePlayPause = remember(playerConnection) {
         { playerConnection.togglePlayPause() }
@@ -192,7 +192,7 @@ fun MiniPlayerContent(
 
             // 1. Çalan Mevcut Şarkı — GPU katmanında sıfır recomposition
             MiniTrackItem(
-                thumbModel = songCoverModel,
+                coverModel = songCoverModel,
                 title = nowPlaying.title,
                 artist = nowPlaying.artist,
                 isBuffering = isBuffering,
@@ -206,9 +206,9 @@ fun MiniPlayerContent(
             )
 
             // 2. Sonraki Şarkı (Sola kaydırırken sağdan çubuğa girer)
-            if (nextSong != null && nextCoverModel != null && isDraggingOrOffset) {
+            if (nextSong != null && isDraggingOrOffset) {
                 MiniTrackItem(
-                    thumbModel = nextCoverModel,
+                    coverModel = nextCoverModel,
                     title = nextSong.title,
                     artist = nextSong.artist,
                     isBuffering = false,
@@ -223,9 +223,9 @@ fun MiniPlayerContent(
             }
 
             // 3. Önceki Şarkı (Sağa kaydırırken soldan çubuğa girer)
-            if (prevSong != null && prevCoverModel != null && isDraggingOrOffset) {
+            if (prevSong != null && isDraggingOrOffset) {
                 MiniTrackItem(
-                    thumbModel = prevCoverModel,
+                    coverModel = prevCoverModel,
                     title = prevSong.title,
                     artist = prevSong.artist,
                     isBuffering = false,
@@ -308,7 +308,7 @@ fun MiniPlayerContent(
 
 @Composable
 private fun MiniTrackItem(
-    thumbModel: Any,
+    coverModel: String?,
     title: String,
     artist: String,
     isBuffering: Boolean,
@@ -321,41 +321,49 @@ private fun MiniTrackItem(
     val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
     // Mini bantta marquee her zaman kapalı: başlık/sanatçı taşarsa ellipsis
     // kullanılır (çalarken bile pencere kare kare yeniden çizilmez).
-    val imageRequest = remember(thumbModel, context, isLowSpec) {
-        coil.request.ImageRequest.Builder(context)
-            .data(thumbModel)
-            .size(140, 140)
-            .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
-            .allowHardware(!isLowSpec)
-            .crossfade(false)
-            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-            .build()
+    val imageRequest = remember(coverModel, context, isLowSpec) {
+        coverModel?.let { model ->
+            coil.request.ImageRequest.Builder(context)
+                .data(model)
+                .size(140, 140)
+                .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
+                .allowHardware(!isLowSpec)
+                .crossfade(false)
+                .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                .build()
+        }
     }
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            com.ysiken.music.ui.cover.SongCover(
-                title = title,
-                artist = artist,
-                isPlaying = isPlaying,
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(GlassTokens.ShapeThumb),
-                cornerRadius = 8.dp,
-            )
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(GlassTokens.ShapeThumb)
-                    // Faz 3: kapak GPU katmanında; geçiş boyunca yeniden decode/çizim yok.
-                    .graphicsLayer { },
-            )
+            if (imageRequest == null) {
+                com.ysiken.music.ui.cover.SongCover(
+                    title = title,
+                    artist = artist,
+                    isPlaying = isPlaying,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(GlassTokens.ShapeThumb),
+                    cornerRadius = 8.dp,
+                )
+            } else {
+                val brandLogoPainter = rememberBrandLogoCoverPainter()
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    error = brandLogoPainter,
+                    fallback = brandLogoPainter,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(GlassTokens.ShapeThumb)
+                        // Faz 3: kapak GPU katmanında; geçiş boyunca yeniden decode/çizim yok.
+                        .graphicsLayer { },
+                )
+            }
             if (isBuffering) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(46.dp),

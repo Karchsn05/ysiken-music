@@ -1,5 +1,6 @@
 package com.ysiken.music.domain.repository
 
+import com.ysiken.music.core.database.LocalCoverUpdate
 import com.ysiken.music.core.database.PlaylistCoverSongTuple
 import com.ysiken.music.core.database.PlaylistEntity
 import com.ysiken.music.core.database.SearchHistoryEntity
@@ -124,6 +125,16 @@ interface LibraryRepository {
         localCoverPath: String?,
         thumbnailHigh: String?,
     ) {}
+    suspend fun updateLocalCoversBatch(updates: List<LocalCoverUpdate>) {
+        for (update in updates) {
+            updateLocalCovers(
+                videoId = update.videoId,
+                localThumbPath = update.localThumbPath,
+                localCoverPath = update.localCoverPath,
+                thumbnailHigh = update.thumbnailHigh,
+            )
+        }
+    }
     suspend fun smartOfflineMixCandidates(
         since: Long,
         minPlays: Int = 3,

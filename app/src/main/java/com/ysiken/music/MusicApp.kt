@@ -9,6 +9,15 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -23,15 +32,48 @@ class MusicApp : Application(), ImageLoaderFactory {
 
     private var imageLoaderInstance: ImageLoader? = null
 
+    private val startupScope = CoroutineScope(SupervisorJob())
+    private val nativeWarmUpStarted = AtomicBoolean(false)
+
+    internal var nativeWarmUpDispatcher: CoroutineDispatcher = Dispatchers.IO
+    internal var nativeWarmUpTask: () -> Boolean = {
+        com.ysiken.music.core.native.NativeBridge.isNativeAvailable
+    }
+    internal var nativeWarmUpJob: Job? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
         // Device capability & low-spec profile detection
         com.ysiken.music.core.util.DevicePerformanceManager.init(this)
-        // Warm up zero-copy native SIMD core
-        com.ysiken.music.core.native.NativeBridge.isNativeAvailable
+        // Warm up zero-copy native SIMD core off Main Thread so AppBindData never blocks
+        scheduleNativeWarmUp()
         // InnerTube istemcilerini arka planda tazele: CDN A → CDN B → disk LKG →
         // APK baseline. Ana thread bloklanmaz; başarısızlık uygulamayı etkilemez.
-        remoteConfigManager.warmUp()
+        if (::remoteConfigManager.isInitialized) {
+            remoteConfigManager.warmUp()
+        }
+    }
+
+    internal fun scheduleNativeWarmUp(): Job? {
+        if (!nativeWarmUpStarted.compareAndSet(false, true)) return nativeWarmUpJob
+        val job = startupScope.launch(nativeWarmUpDispatcher) {
+            try {
+                nativeWarmUpTask()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // NativeBridge falls back to Kotlin SearchRanker if unavailable
+            }
+        }
+        nativeWarmUpJob = job
+        return job
+    }
+
+    override fun onTerminate() {
+        nativeWarmUpJob?.cancel()
+        startupScope.cancel()
+        super.onTerminate()
     }
 
     override fun newImageLoader(): ImageLoader {

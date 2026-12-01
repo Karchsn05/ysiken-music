@@ -34,7 +34,16 @@ internal object PlaybackCacheKeys {
     private val audioQualities = setOf("low", "medium", "high")
 
     fun audio(videoId: String, quality: String): String = "a:$videoId:$quality"
+    fun audio(videoId: String, quality: String, itag: Int): String =
+        if (itag > 0) "a:$videoId:$quality:$itag" else audio(videoId, quality)
     fun video(videoId: String, itag: Int): String = "video:$videoId:$itag"
+
+    fun matchesAudioQuality(key: String, videoId: String, quality: String): Boolean {
+        if (key == audio(videoId, quality) || key == "${videoId}_$quality") return true
+        val prefix = "a:$videoId:$quality:"
+        if (!key.startsWith(prefix)) return false
+        return key.substring(prefix.length).toIntOrNull()?.let { it > 0 } == true
+    }
 
     fun videoId(key: String): String? {
         if (key.startsWith("video:")) {
@@ -44,10 +53,22 @@ internal object PlaybackCacheKeys {
             return idAndItag.substring(0, separator)
         }
         if (key.startsWith("a:")) {
-            val idAndQuality = key.removePrefix("a:")
-            val separator = idAndQuality.lastIndexOf(':')
-            if (separator <= 0 || idAndQuality.substring(separator + 1) !in audioQualities) return null
-            return idAndQuality.substring(0, separator)
+            val rest = key.removePrefix("a:")
+            val lastSep = rest.lastIndexOf(':')
+            if (lastSep <= 0) return null
+            val lastPart = rest.substring(lastSep + 1)
+            if (lastPart in audioQualities) {
+                return rest.substring(0, lastSep)
+            }
+            val itag = lastPart.toIntOrNull()
+            if (itag != null && itag > 0) {
+                val idAndQuality = rest.substring(0, lastSep)
+                val qualitySep = idAndQuality.lastIndexOf(':')
+                if (qualitySep > 0 && idAndQuality.substring(qualitySep + 1) in audioQualities) {
+                    return idAndQuality.substring(0, qualitySep)
+                }
+            }
+            return null
         }
         val separator = key.lastIndexOf('_')
         val suffix = key.substringAfterLast('_', "")
@@ -187,7 +208,7 @@ class CacheManager @Inject constructor(
         return runCatching {
             cache.keys.any { key ->
                 PlaybackCacheKeys.belongsTo(key, videoId) &&
-                    (quality == null || key == PlaybackCacheKeys.audio(videoId, quality) || key == "${videoId}_$quality") &&
+                    (quality == null || PlaybackCacheKeys.matchesAudioQuality(key, videoId, quality)) &&
                     isKeyFullyCached(key)
             }
         }.getOrDefault(false)
@@ -223,6 +244,28 @@ class CacheManager @Inject constructor(
             untrackKey(key)
             runCatching { cache.removeResource(key) }
         }
+    }
+
+    /**
+     * Yalnız tamamlanmamış/bozuk önbellek kaynaklarını (`!isKeyFullyCached`) temizler;
+     * tam önbelleklenmiş kaynaklara ve ilgisiz parçalara dokunmaz (HTTP 416 / parse kurtarması).
+     */
+    fun clearIncomplete(videoId: String): Int {
+        if (videoId.isBlank()) return 0
+        var removed = 0
+        keysForVideoId(videoId).forEach { key ->
+            if (!isKeyFullyCached(key)) {
+                untrackKey(key)
+                if (runCatching { cache.removeResource(key) }.isSuccess) {
+                    removed++
+                }
+            }
+        }
+        if (removed > 0) {
+            refreshFullyCachedId(videoId)
+            _revision.update { it + 1 }
+        }
+        return removed
     }
 
     fun clearAll() {

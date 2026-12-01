@@ -575,7 +575,10 @@ interface LibraryDao {
     )
     suspend fun searchLocalSongs(query: String, limit: Int = 40): List<SongEntity>
 
-    @Query("SELECT * FROM songs WHERE downloaded = 1 AND hidden = 0 AND (localThumbPath IS NULL OR localCoverPath IS NULL)")
+    @Query(
+        "SELECT * FROM songs WHERE downloaded = 1 AND hidden = 0 " +
+            "AND (localThumbPath IS NULL OR localThumbPath = '' OR localCoverPath IS NULL OR localCoverPath = '')"
+    )
     suspend fun downloadedSongsMissingCovers(): List<SongEntity>
 
     @Query(
@@ -590,6 +593,19 @@ interface LibraryDao {
         localCoverPath: String?,
         thumbnailHigh: String?,
     )
+
+    @Transaction
+    suspend fun updateLocalCoversBatch(updates: List<LocalCoverUpdate>) {
+        if (updates.isEmpty()) return
+        for (update in updates) {
+            updateLocalCovers(
+                videoId = update.videoId,
+                localThumbPath = update.localThumbPath,
+                localCoverPath = update.localCoverPath,
+                thumbnailHigh = update.thumbnailHigh,
+            )
+        }
+    }
 
     @Query(
         "UPDATE songs SET localThumbPath = NULL, localCoverPath = NULL, thumbnailHigh = NULL " +
@@ -816,4 +832,11 @@ data class DownloadedFileRef(
 data class PlaylistSongNameTuple(
     val videoId: String,
     val playlistName: String,
+)
+
+data class LocalCoverUpdate(
+    val videoId: String,
+    val localThumbPath: String?,
+    val localCoverPath: String?,
+    val thumbnailHigh: String?,
 )

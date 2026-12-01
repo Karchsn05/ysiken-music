@@ -12,9 +12,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Size
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -257,6 +260,7 @@ class PlaybackService : MediaSessionService() {
     @Inject lateinit var playableIndex: PlayableIndex
     @Inject lateinit var offlineRadioEngine: OfflineRadioEngine
     @Inject lateinit var connectivityPolicy: com.ysiken.music.core.network.ConnectivityPolicy
+    @Inject lateinit var cacheManager: CacheManager
 
     private fun isEffectiveOffline(): Boolean = connectivityPolicy.isOfflineNow()
 
@@ -318,7 +322,13 @@ class PlaybackService : MediaSessionService() {
     /** Otomatik "Akış çözümlenemedi" kurtarması denenmiş parçalar — sonsuz döngü yasağı. */
     private val autoRetriedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val http403RetryCount = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val midTrackRetryCount = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private var streamErrorRetryJob: kotlinx.coroutines.Job? = null
+    private val restoreMutex = Mutex()
+    private var restoreJob: Job? = null
+    @Volatile private var isApplyingPersistenceRestore: Boolean = false
+    @Volatile private var lastRestoredSnapshotSignature: Long? = null
+    @Volatile private var sessionClearedByUser: Boolean = false
 
     /** Widget kalp ikonu için beğeni id cache'i — likedAll akışından beslenir. */
     @Volatile private var likedIdsCache: Set<String> = emptySet()
@@ -329,6 +339,8 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        sessionClearedByUser = false
+        lastRestoredSnapshotSignature = null
 
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -392,6 +404,9 @@ class PlaybackService : MediaSessionService() {
         val loudnessAwarePlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory.create())
+                    .setLoadErrorHandlingPolicy(
+                        androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(4)
+                    )
             )
             .setAudioAttributes(MUSIC_ATTRIBUTES, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -455,42 +470,148 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val likeButton = CommandButton.Builder()
-            .setDisplayName("Beğen")
-            .setSessionCommand(SessionCommand(COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
-            .setIconResId(R.drawable.ic_heart_outline)
-            .build()
-
-        val closeButton = CommandButton.Builder()
-            .setDisplayName("Kapat")
-            .setSessionCommand(SessionCommand(COMMAND_CLOSE, Bundle.EMPTY))
-            .setIconResId(R.drawable.ic_close)
-            .build()
+        val initialButtons = buildPlaybackControlButtons(isLiked = false)
 
         val loader = DownsampledBitmapLoader(this)
         bitmapLoader = loader
         mediaSession = MediaSession.Builder(this, loudnessAwarePlayer)
             .setSessionActivity(sessionActivity)
             .setBitmapLoader(loader)
-            .setCustomLayout(ImmutableList.of(likeButton, closeButton))
+            .setMediaButtonPreferences(initialButtons)
+            .setCustomLayout(initialButtons)
             .setCallback(sessionCallback)
             .build()
+
+        // R3: Restore persisted session in paused state (prepare() only, NEVER play())
+        // guarded by Mutex + userCommandGeneration so reopening the app restores mini player & queue cleanly.
+        restoreJob = serviceScope.launch {
+            restoreQueueFromPersistenceLocked(autoPlay = false)
+        }
     }
 
     private fun updateNotificationCustomLayout(isLiked: Boolean) {
-        val likeButton = CommandButton.Builder()
-            .setDisplayName(if (isLiked) "Beğenildi" else "Beğen")
-            .setSessionCommand(SessionCommand(COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
-            .setIconResId(if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline)
-            .build()
+        val buttons = buildPlaybackControlButtons(isLiked = isLiked)
+        mediaSession?.setMediaButtonPreferences(buttons)
+        mediaSession?.setCustomLayout(buttons)
+    }
 
-        val closeButton = CommandButton.Builder()
-            .setDisplayName("Kapat")
-            .setSessionCommand(SessionCommand(COMMAND_CLOSE, Bundle.EMPTY))
-            .setIconResId(R.drawable.ic_close)
-            .build()
+    /**
+     * Canonical session teardown shared by Notification X (`COMMAND_CLOSE`),
+     * Lock Screen X (`COMMAND_CLOSE`), Widget X (`ACTION_STOP`), and Mini Player swipe-down.
+     */
+    private fun stopAndClearSession() {
+        notifyUserQueueCommand()
+        sessionClearedByUser = true
+        lastRestoredSnapshotSignature = null
+        restoreJob?.cancel()
+        restoreJob = null
+        cancelIdleTimeout()
+        streamErrorRetryJob?.cancel()
+        streamErrorRetryJob = null
+        stopWidgetProgressTicker()
+        volumeRampJob?.cancel()
+        volumeRampJob = null
+        activePlayCountJob?.cancel()
+        activePlayCountJob = null
 
-        mediaSession?.setCustomLayout(ImmutableList.of(likeButton, closeButton))
+        radioSessionSeedId = null
+        radioLoadedForVideoId = null
+        lastRadioContinuationToken = null
+        lastTransitionIndex = -1
+        radioAddedIds.clear()
+        lastPersistedQueueSignature = null
+
+        lastActiveVideoId = null
+        lastActiveArtist = null
+        lastActiveStartTimeMs = 0L
+        lastActiveSong = null
+        activePlayedMs = 0L
+        activePlayingSinceMs = null
+        activePlayCountRecorded = false
+        autoRetriedIds.clear()
+        http403RetryCount.clear()
+        midTrackRetryCount.clear()
+        consecutiveErrorCount = 0
+
+        player?.let { p ->
+            p.stop()
+            p.clearMediaItems()
+        }
+        playbackPersistence.clear()
+        clearWidgetToEmptyState(applicationContext)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private suspend fun restoreQueueFromPersistenceLocked(
+        autoPlay: Boolean,
+    ): MediaSession.MediaItemsWithStartPosition? {
+        val entryGeneration = userCommandGeneration.get()
+        return restoreMutex.withLock {
+            val currentPlayer = player ?: return@withLock null
+            if (sessionClearedByUser) return@withLock null
+            val snapshot = withContext(Dispatchers.IO) { playbackPersistence.load() }
+                ?: return@withLock null
+            if (!shouldApplyPersistedRestore(
+                    entryGeneration = entryGeneration,
+                    currentGeneration = userCommandGeneration.get(),
+                    currentMediaItemCount = currentPlayer.mediaItemCount,
+                    snapshotTrackCount = snapshot.tracks.size,
+                    sessionClearedByUser = sessionClearedByUser,
+                )
+            ) {
+                return@withLock null
+            }
+
+            radioAddedIds.addAll(
+                snapshot.tracks.filter { it.source == "radio" }.map { it.videoId },
+            )
+            val restored = withContext(Dispatchers.IO) {
+                val videoIds = snapshot.tracks.map { it.videoId }
+                val localMap = videoIds.chunked(500).flatMap { chunk ->
+                    libraryRepository.getSongsByIds(chunk)
+                }.associateBy { it.videoId }
+                snapshot.tracks.map { track ->
+                    buildMediaItemWithLocal(
+                        videoId = track.videoId,
+                        title = track.title,
+                        artist = track.artist,
+                        durationSec = track.durationSec,
+                        thumbnail = track.thumbnail,
+                        local = localMap[track.videoId],
+                    )
+                }
+            }
+            if (!shouldApplyPersistedRestore(
+                    entryGeneration = entryGeneration,
+                    currentGeneration = userCommandGeneration.get(),
+                    currentMediaItemCount = currentPlayer.mediaItemCount,
+                    snapshotTrackCount = restored.size,
+                    sessionClearedByUser = sessionClearedByUser,
+                )
+            ) {
+                return@withLock null
+            }
+
+            val startIndex = restoredStartIndex(snapshot.index, restored.size)
+            val startPos = snapshot.positionMs.coerceAtLeast(0L)
+            isApplyingPersistenceRestore = true
+            try {
+                currentPlayer.playWhenReady = autoPlay
+                currentPlayer.setMediaItems(restored, startIndex, startPos)
+                currentPlayer.prepare()
+                if (autoPlay) {
+                    currentPlayer.play()
+                } else {
+                    currentPlayer.pause()
+                }
+            } finally {
+                isApplyingPersistenceRestore = false
+            }
+            lastRestoredSnapshotSignature = computePersistedSnapshotSignature(snapshot)
+            publishWidgetState(currentPlayer, forceStopped = !autoPlay)
+            MediaSession.MediaItemsWithStartPosition(restored, startIndex, startPos)
+        }
     }
 
 
@@ -509,10 +630,44 @@ class PlaybackService : MediaSessionService() {
                     .add(SessionCommand(COMMAND_CLOSE, Bundle.EMPTY))
                     .add(SessionCommand(COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
                     .build()
-            return MediaSession.ConnectionResult.accept(
-                sessionCommands,
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
-            )
+            val resultBuilder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+            if (session.isMediaNotificationController(controller)) {
+                val currentId = player?.currentMediaItem?.mediaId
+                val buttons = buildPlaybackControlButtons(
+                    isLiked = currentId != null && likedIdsCache.contains(currentId),
+                )
+                resultBuilder
+                    .setMediaButtonPreferences(buttons)
+                    .setCustomLayout(buttons)
+            }
+            return resultBuilder.build()
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            notifyUserQueueCommand()
+            sessionClearedByUser = false
+            lastRestoredSnapshotSignature = null
+            restoreJob?.cancel()
+            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> {
+            notifyUserQueueCommand()
+            sessionClearedByUser = false
+            restoreJob?.cancel()
+            return super.onAddMediaItems(mediaSession, controller, mediaItems)
         }
 
         override fun onCustomCommand(
@@ -523,9 +678,7 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             when (customCommand.customAction) {
                 COMMAND_CLOSE -> {
-                    player?.pause()
-                    renderWidgetStoppedNow()
-                    stopSelf()
+                    stopAndClearSession()
                 }
                 COMMAND_TOGGLE_LIKE -> {
                     val item = player?.currentMediaItem
@@ -559,46 +712,72 @@ class PlaybackService : MediaSessionService() {
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        notifyUserQueueCommand()
+        sessionClearedByUser = false
+        restoreJob?.cancel()
         return serviceScope.future(Dispatchers.IO) {
             val result = withTimeoutOrNull(3_500L) {
-                // Restore the full persisted queue at the saved index/position when
-                // Sistem oynatmayı yeniden başlattıysa (süreç ölümü, cihaz yeniden
-            // başlatma, medya düğmesi) aktif oynatmayı üstüne al.
-                val snapshot = playbackPersistence.load()
-                if (snapshot != null && snapshot.tracks.isNotEmpty()) {
-                    val videoIds = snapshot.tracks.map { it.videoId }
-                    withContext(Dispatchers.Main.immediate) {
-                        radioAddedIds.addAll(
-                            snapshot.tracks.filter { it.source == "radio" }.map { it.videoId },
+                restoreMutex.withLock {
+                    val snapshot = playbackPersistence.load()
+                    if (snapshot != null && snapshot.tracks.isNotEmpty()) {
+                        val snapshotSignature = computePersistedSnapshotSignature(snapshot)
+                        val alreadyLoaded = withContext(Dispatchers.Main.immediate) {
+                            val currentPlayer = player
+                            if (currentPlayer != null &&
+                                currentPlayer.mediaItemCount > 0 &&
+                                lastRestoredSnapshotSignature == snapshotSignature
+                            ) {
+                                val existingItems = (0 until currentPlayer.mediaItemCount).map {
+                                    currentPlayer.getMediaItemAt(it)
+                                }
+                                MediaSession.MediaItemsWithStartPosition(
+                                    existingItems,
+                                    currentPlayer.currentMediaItemIndex.coerceIn(0, existingItems.lastIndex),
+                                    currentPlayer.currentPosition.coerceAtLeast(0L),
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                        if (alreadyLoaded != null) {
+                            return@withLock alreadyLoaded
+                        }
+
+                        val videoIds = snapshot.tracks.map { it.videoId }
+                        withContext(Dispatchers.Main.immediate) {
+                            radioAddedIds.addAll(
+                                snapshot.tracks.filter { it.source == "radio" }.map { it.videoId },
+                            )
+                        }
+                        val localMap = videoIds.chunked(500).flatMap { chunk ->
+                            libraryRepository.getSongsByIds(chunk)
+                        }.associateBy { it.videoId }
+                        val restored = snapshot.tracks.map { track ->
+                            buildMediaItemWithLocal(
+                                videoId = track.videoId,
+                                title = track.title,
+                                artist = track.artist,
+                                durationSec = track.durationSec,
+                                thumbnail = track.thumbnail,
+                                local = localMap[track.videoId],
+                            )
+                        }
+                        lastRestoredSnapshotSignature = snapshotSignature
+                        MediaSession.MediaItemsWithStartPosition(
+                            restored,
+                            // P1-b — restore TAM kuyruk: persisted track'lerin tümü
+                            // yukarıda 1:1 inşa edildi; index güvenli clamp'le döner.
+                            restoredStartIndex(snapshot.index, restored.size),
+                            snapshot.positionMs.coerceAtLeast(0),
                         )
+                    } else {
+                        val recent = libraryRepository.recentlyPlayed(1).first().firstOrNull()
+                            ?: libraryRepository.downloadedSongs().first().firstOrNull()
+                        val items = recent?.let {
+                            listOf(buildMediaItem(it.videoId, it.title, it.artist, it.durationSec, it.thumbnail))
+                        } ?: emptyList()
+                        MediaSession.MediaItemsWithStartPosition(items, 0, 0)
                     }
-                    val localMap = videoIds.chunked(500).flatMap { chunk ->
-                        libraryRepository.getSongsByIds(chunk)
-                    }.associateBy { it.videoId }
-                    val restored = snapshot.tracks.map { track ->
-                        buildMediaItemWithLocal(
-                            videoId = track.videoId,
-                            title = track.title,
-                            artist = track.artist,
-                            durationSec = track.durationSec,
-                            thumbnail = track.thumbnail,
-                            local = localMap[track.videoId],
-                        )
-                    }
-                    MediaSession.MediaItemsWithStartPosition(
-                        restored,
-                        // P1-b — restore TAM kuyruk: persisted track'lerin tümü
-                        // yukarıda 1:1 inşa edildi; index güvenli clamp'le döner.
-                        restoredStartIndex(snapshot.index, restored.size),
-                        snapshot.positionMs.coerceAtLeast(0),
-                    )
-                } else {
-                    val recent = libraryRepository.recentlyPlayed(1).first().firstOrNull()
-                        ?: libraryRepository.downloadedSongs().first().firstOrNull()
-                    val items = recent?.let {
-                        listOf(buildMediaItem(it.videoId, it.title, it.artist, it.durationSec, it.thumbnail))
-                    } ?: emptyList()
-                    MediaSession.MediaItemsWithStartPosition(items, 0, 0)
                 }
             }
             result ?: MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
@@ -783,10 +962,7 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             com.ysiken.music.ui.widget.MediaWidgetProvider.ACTION_STOP -> {
-                player?.let { p ->
-                    p.pause()
-                    p.seekTo(0L)
-                }
+                stopAndClearSession()
             }
             com.ysiken.music.ui.widget.MediaWidgetProvider.ACTION_NEXT -> {
                 player?.let { p ->
@@ -864,6 +1040,7 @@ class PlaybackService : MediaSessionService() {
      * toplanır; map + JSON serialize + SharedPreferences yazımı IO'da yapılır.
      */
     private fun persistSnapshot() {
+        if (sessionClearedByUser) return
         val current = player ?: return
         val itemCount = current.mediaItemCount
         if (itemCount == 0) return
@@ -906,6 +1083,7 @@ class PlaybackService : MediaSessionService() {
         if (signature == lastPersistedQueueSignature) {
             // Kuyruk aynı: tam kuyruk JSON üretimi ve serialize tamamen atlanır.
             snapshotScope.launch {
+                if (sessionClearedByUser) return@launch
                 runCatching { playbackPersistence.savePosition(relativeIndex, currentPos) }
             }
             return
@@ -917,6 +1095,7 @@ class PlaybackService : MediaSessionService() {
         val items = windowSnapshot.items
 
         snapshotScope.launch {
+            if (sessionClearedByUser) return@launch
             val written = runCatching {
                 val tracks = items.map { item ->
                     com.ysiken.music.data.player.PlaybackPersistence.PersistedTrack(
@@ -933,6 +1112,7 @@ class PlaybackService : MediaSessionService() {
                         ),
                     )
                 }
+                if (sessionClearedByUser) return@launch
                 playbackPersistence.save(
                     com.ysiken.music.data.player.PlaybackPersistence.PersistedPlayback(
                         tracks = tracks,
@@ -947,85 +1127,190 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private var consecutiveErrorCount = 0
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getPlayerForTest(): Player? = player
+
+    @androidx.annotation.VisibleForTesting
+    internal fun dispatchPlayerErrorForTest(error: androidx.media3.common.PlaybackException) {
+        playerListener.onPlayerError(error)
+    }
+
     private val playerListener = object : Player.Listener {
-        private var consecutiveErrorCount = 0
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             // Klip merge hattının kök neden teşhisi için (geçici log — §4.4 temizliğinde bakılır)
             android.util.Log.w("PlaybackService", "player error: ${error.errorCodeName}: ${error.cause?.message}", error)
-            
-            // FAZ 1 — Circuit Breaker: çevrimiçi ve çevrimdışı tüm modlarda ardışık 4 hata kontrolü en başta
+
+            val p = player ?: return
+            val item = p.currentMediaItem
+            val videoId = item?.mediaId.orEmpty()
+            val scheme = item?.localConfiguration?.uri?.scheme
+            val isRemoteStream = scheme == PlayerDataSourceFactory.SCHEME ||
+                scheme == PlayerDataSourceFactory.MERGE_SCHEME
+            val networkState = connectivityPolicy.currentState()
+            val decision = classifyMidTrackRecovery(
+                errorCode = error.errorCode,
+                httpResponseCode = extractHttpResponseCode(error),
+                causeMessages = collectCauseMessages(error),
+                isRemoteStream = isRemoteStream,
+                networkState = networkState,
+                attemptCount = if (videoId.isNotBlank()) midTrackRetryCount.getOrDefault(videoId, 0) else 0,
+                maxRetries = MAX_MID_TRACK_RETRIES,
+                playWhenReady = p.playWhenReady,
+            )
+
+            when (decision.action) {
+                MidTrackRecoveryAction.PAUSE_AND_AWAIT_NETWORK -> {
+                    if (videoId.isNotBlank()) {
+                        midTrackRetryCount[videoId] = decision.nextAttemptCount
+                    }
+                    val shouldPlay = decision.preservePlayWhenReady
+                    val savedPos = p.currentPosition.coerceAtLeast(0L)
+                    p.pause()
+                    streamErrorRetryJob?.cancel()
+                    streamErrorRetryJob = serviceScope.launch {
+                        val regainedNetwork = withTimeoutOrNull(TRANSIENT_OFFLINE_WAIT_MS) {
+                            connectivityPolicy.state.first {
+                                it != com.ysiken.music.core.network.EffectiveNetworkState.OFFLINE_AUTO
+                            }
+                        }
+                        val current = player ?: return@launch
+                        if (videoId.isNotBlank() && current.currentMediaItem?.mediaId != videoId) return@launch
+                        if (regainedNetwork == com.ysiken.music.core.network.EffectiveNetworkState.OFFLINE_FORCED) {
+                            skipAfterUnrecoverableOffline(current)
+                            return@launch
+                        }
+                        if (regainedNetwork != null && videoId.isNotBlank()) {
+                            dataSourceFactory.invalidate(videoId)
+                            val pos = maxOf(savedPos, current.currentPosition.coerceAtLeast(0L))
+                            if (pos > 0L) current.seekTo(pos)
+                            current.prepare()
+                            if (shouldPlay) current.play()
+                        }
+                    }
+                    return
+                }
+                MidTrackRecoveryAction.RETRY_IN_PLACE -> {
+                    if (videoId.isNotBlank()) {
+                        midTrackRetryCount[videoId] = decision.nextAttemptCount
+                        val httpCode = extractHttpResponseCode(error)
+                        if (httpCode == 403 || httpCode == 410) {
+                            http403RetryCount[videoId] = decision.nextAttemptCount
+                        }
+                        if (decision.invalidateUrl) {
+                            dataSourceFactory.invalidate(videoId)
+                        }
+                        if (decision.clearIncompleteCache) {
+                            cacheManager.clearIncomplete(videoId)
+                        }
+                        val shouldPlay = decision.preservePlayWhenReady
+                        val savedPos = p.currentPosition.coerceAtLeast(0L)
+                        streamErrorRetryJob?.cancel()
+                        streamErrorRetryJob = serviceScope.launch {
+                            delay(decision.retryDelayMs)
+                            val current = player ?: return@launch
+                            if (current.currentMediaItem?.mediaId != videoId) return@launch
+                            if (current.playbackState == Player.STATE_READY || current.isPlaying) return@launch
+                            android.util.Log.w(
+                                "PlaybackService",
+                                "mid-track recovery retry: $videoId (attempt=${decision.nextAttemptCount}, clearCache=${decision.clearIncompleteCache}, shouldPlay=$shouldPlay)",
+                            )
+                            if (decision.invalidateUrl) {
+                                dataSourceFactory.invalidate(videoId)
+                            }
+                            if (decision.clearIncompleteCache) {
+                                cacheManager.clearIncomplete(videoId)
+                            }
+                            val pos = maxOf(savedPos, current.currentPosition.coerceAtLeast(0L))
+                            if (pos > 0L) {
+                                current.seekTo(pos)
+                            }
+                            current.prepare()
+                            if (shouldPlay) {
+                                current.play()
+                            }
+                        }
+                        return
+                    }
+                }
+                MidTrackRecoveryAction.SKIP_NEXT -> Unit
+            }
+
+            if (!isEffectiveOffline() && maybeAutoRetryResolveError(error)) {
+                return
+            }
+
+            // Cross-track Circuit Breaker: aynı parçadaki yerinde kurtarma denemeleri (RETRY_IN_PLACE /
+            // maybeAutoRetryResolveError) sayacı artırmaz; kurtarma tükendikten sonra ardışık
+            // 4 parça başarısız olursa sonsuz atlama döngüsünü kesmek için oynatıcı durdurulur.
             consecutiveErrorCount++
-            if (consecutiveErrorCount >= 4) {
+            if (consecutiveErrorCount >= MAX_CONSECUTIVE_TRACK_ERRORS) {
                 android.util.Log.e("PlaybackService", "Circuit breaker: 4 ardışık hata, oynatıcı durduruluyor")
                 consecutiveErrorCount = 0
-                player?.pause()
+                p.pause()
                 return
             }
 
             if (isEffectiveOffline()) {
-                val p = player
-                if (p != null) {
-                    p.currentMediaItem?.let { _offlineBlockedEvents.tryEmit(songOf(it)) }
-                    val nextIndex = findNextPlayableOfflineIndex(p.currentMediaItemIndex, forward = true)
-                    if (nextIndex != null) {
-                        val shouldPlay = p.playWhenReady
-                        p.seekTo(nextIndex, 0L)
-                        p.prepare()
-                        if (shouldPlay) {
-                            p.play()
-                        }
-                    } else {
-                        // Kuyruk sonu ve kalan parça yok: yerel radyo ile genişletmeyi dene
-                        serviceScope.launch {
-                            val vid = p.currentMediaItem?.mediaId.orEmpty()
-                            maybeLoadRadio(vid, allowIntermediate = true)
-                            val postRadioNext = findNextPlayableOfflineIndex(p.currentMediaItemIndex, forward = true)
-                            if (postRadioNext != null) {
-                                val shouldPlay = p.playWhenReady
-                                p.seekTo(postRadioNext, 0L)
-                                p.prepare()
-                                if (shouldPlay) {
-                                    p.play()
-                                }
-                            } else {
-                                p.pause()
+                skipAfterUnrecoverableOffline(p)
+                return
+            }
+
+            if (p.hasNextMediaItem()) {
+                val shouldPlay = p.playWhenReady
+                android.util.Log.w("PlaybackService", "Akış/dosya hatası kurtarılamadı, sıradaki parçaya geçiliyor: ${p.currentMediaItem?.mediaId} (playWhenReady=$shouldPlay)")
+                p.seekToNextMediaItem()
+                p.prepare()
+                if (shouldPlay) {
+                    p.play()
+                }
+            } else {
+                // Sırada başka parça kalmadı veya son parçada hata alındı:
+                // Offline radyo veya ara sıra genişletme (allowIntermediate = true) ile kuyruğu genişlet
+                val vid = p.currentMediaItem?.mediaId.orEmpty().ifEmpty { lastActiveVideoId.orEmpty() }
+                if (vid.isNotEmpty()) {
+                    serviceScope.launch {
+                        maybeLoadRadio(vid, allowIntermediate = true)
+                        if (p.hasNextMediaItem()) {
+                            val shouldPlay = p.playWhenReady
+                            p.seekToNextMediaItem()
+                            p.prepare()
+                            if (shouldPlay) {
+                                p.play()
                             }
                         }
                     }
                 }
-                return
             }
+        }
 
-            val retried = maybeAutoRetryResolveError(error)
-            if (!retried) {
-                val p = player
-                if (p != null) {
-                    if (p.hasNextMediaItem()) {
+        private fun skipAfterUnrecoverableOffline(p: Player) {
+            p.currentMediaItem?.let { _offlineBlockedEvents.tryEmit(songOf(it)) }
+            val nextIndex = findNextPlayableOfflineIndex(p.currentMediaItemIndex, forward = true)
+            if (nextIndex != null) {
+                val shouldPlay = p.playWhenReady
+                p.seekTo(nextIndex, 0L)
+                p.prepare()
+                if (shouldPlay) {
+                    p.play()
+                }
+            } else {
+                // Kuyruk sonu ve kalan parça yok: yerel radyo ile genişletmeyi dene
+                serviceScope.launch {
+                    val vid = p.currentMediaItem?.mediaId.orEmpty()
+                    maybeLoadRadio(vid, allowIntermediate = true)
+                    val postRadioNext = findNextPlayableOfflineIndex(p.currentMediaItemIndex, forward = true)
+                    if (postRadioNext != null) {
                         val shouldPlay = p.playWhenReady
-                        android.util.Log.w("PlaybackService", "Akış/dosya hatası kurtarılamadı, sıradaki parçaya geçiliyor: ${p.currentMediaItem?.mediaId} (playWhenReady=$shouldPlay)")
-                        p.seekToNextMediaItem()
+                        p.seekTo(postRadioNext, 0L)
                         p.prepare()
                         if (shouldPlay) {
                             p.play()
                         }
                     } else {
-                        // Sırada başka parça kalmadı veya son parçada hata alındı:
-                        // Offline radyo veya ara sıra genişletme (allowIntermediate = true) ile kuyruğu genişlet
-                        val vid = p.currentMediaItem?.mediaId.orEmpty().ifEmpty { lastActiveVideoId.orEmpty() }
-                        if (vid.isNotEmpty()) {
-                            serviceScope.launch {
-                                maybeLoadRadio(vid, allowIntermediate = true)
-                                if (p.hasNextMediaItem()) {
-                                    val shouldPlay = p.playWhenReady
-                                    p.seekToNextMediaItem()
-                                    p.prepare()
-                                    if (shouldPlay) {
-                                        p.play()
-                                    }
-                                }
-                            }
-                        }
+                        p.pause()
                     }
                 }
             }
@@ -1037,6 +1322,7 @@ class PlaybackService : MediaSessionService() {
                 player?.currentMediaItem?.mediaId?.let {
                     autoRetriedIds.remove(it)
                     http403RetryCount.remove(it)
+                    midTrackRetryCount.remove(it)
                 }
             }
         }
@@ -1067,9 +1353,13 @@ class PlaybackService : MediaSessionService() {
 
             val item = mediaItem ?: return
             val videoId = item.mediaId
+            if (!isApplyingPersistenceRestore) {
+                sessionClearedByUser = false
+            }
             // P3 — yeni oynatma oturumu (PLAYLIST_CHANGED) http403RetryCount'ı
             // sıfırlar; diğer geçişlerde yalnız girilen parçanın sayacı temizlenir.
             apply403RetryCounterTransition(http403RetryCount, reason, videoId)
+            apply403RetryCounterTransition(midTrackRetryCount, reason, videoId)
 
             val p = player
             val currentIndex = p?.currentMediaItemIndex ?: -1
@@ -1115,7 +1405,9 @@ class PlaybackService : MediaSessionService() {
             updateNotificationCustomLayout(likedIdsCache.contains(videoId))
 
             serviceScope.launch {
-                if (DeviceAudioMediaId.decode(videoId) == null) maybeLoadRadio(videoId)
+                if (!isApplyingPersistenceRestore && DeviceAudioMediaId.decode(videoId) == null) {
+                    maybeLoadRadio(videoId)
+                }
                 persistSnapshot()
             }
             if (player?.isPlaying == true) beginActivePlayback()
@@ -1198,6 +1490,7 @@ class PlaybackService : MediaSessionService() {
             // Süresi dolmuş akış URL'sini önbellekten temizle ki taze YouTube stream URL'si çözülsün
             dataSourceFactory.invalidate(videoId)
 
+            val shouldPlay = p.playWhenReady
             streamErrorRetryJob?.cancel()
             streamErrorRetryJob = serviceScope.launch {
                 val delayMs = if (isHttpExpireOrForbidden) {
@@ -1216,7 +1509,9 @@ class PlaybackService : MediaSessionService() {
                     current.seekTo(pos)
                 }
                 current.prepare()
-                current.play()
+                if (shouldPlay) {
+                    current.play()
+                }
             }
             return true
         }
@@ -1399,7 +1694,7 @@ class PlaybackService : MediaSessionService() {
             indexedFile != null -> Uri.fromFile(indexedFile)
             local?.downloaded == true && !local.filePath.isNullOrBlank() -> {
                 val localFile = File(local.filePath)
-                if (localFile.exists() && localFile.length() >= 16 * 1024L) {
+                if (localFile.exists() && localFile.isFile && localFile.length() >= 16 * 1024L) {
                     Uri.fromFile(localFile)
                 } else {
                     Uri.parse("${PlayerDataSourceFactory.SCHEME}://$videoId")
@@ -1418,13 +1713,12 @@ class PlaybackService : MediaSessionService() {
                     .setTitle(title)
                     .setArtist(artist)
                     .setArtworkUri(
-                        if (!local?.localCoverPath.isNullOrBlank() && java.io.File(local!!.localCoverPath!!).exists()) {
-                            android.net.Uri.fromFile(java.io.File(local.localCoverPath!!))
-                        } else if (!local?.localThumbPath.isNullOrBlank() && java.io.File(local!!.localThumbPath!!).exists()) {
-                            android.net.Uri.fromFile(java.io.File(local.localThumbPath!!))
-                        } else {
-                            thumbnail.toUriOrNull()
-                        }
+                        resolvePreferredArtworkUri(
+                            localCoverPath = local?.localCoverPath,
+                            localThumbPath = local?.localThumbPath,
+                            thumbnailHigh = null,
+                            thumbnail = thumbnail,
+                        )
                     )
                     .setDurationMs(durationSec * 1000)
                     .build()
@@ -1442,9 +1736,6 @@ class PlaybackService : MediaSessionService() {
         val local = libraryRepository.songById(videoId)
         buildMediaItemWithLocal(videoId, title, artist, durationSec, thumbnail, local)
     }
-
-    private fun String.toUriOrNull(): android.net.Uri? =
-        if (isBlank()) null else android.net.Uri.parse(this)
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val current = player
@@ -1520,12 +1811,20 @@ class PlaybackService : MediaSessionService() {
         }
         cancelIdleTimeout()
         stopWidgetProgressTicker()
+        restoreJob?.cancel()
+        restoreJob = null
+        streamErrorRetryJob?.cancel()
+        streamErrorRetryJob = null
         // Player release edilmeden önce son pozisyon/süre ile isPlaying=false
-        // render'ını senkron uygula (chronometer started=false).
-        renderWidgetStoppedNow()
+        // render'ını senkron uygula (chronometer started=false); kullanıcı X ile kapattıysa widget boş kalır.
+        if (!sessionClearedByUser) {
+            renderWidgetStoppedNow()
+        }
         volumeRampJob?.cancel()
         volumeRampJob = null
-        persistSnapshot()
+        if (!sessionClearedByUser) {
+            persistSnapshot()
+        }
         mediaSession?.run {
             player.release()
             release()
@@ -1546,6 +1845,11 @@ class PlaybackService : MediaSessionService() {
         var isRunning: Boolean = false
             private set
 
+        private val userCommandGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+        internal fun notifyUserQueueCommand(): Long = userCommandGeneration.incrementAndGet()
+        internal fun currentUserQueueCommandGeneration(): Long = userCommandGeneration.get()
+
         const val COMMAND_CLOSE = "com.ysiken.music.CLOSE"
 
         /** Widget favori butonu: liked durumu serviste güncellenir, hook widget'ı tazeler. */
@@ -1564,8 +1868,11 @@ class PlaybackService : MediaSessionService() {
         private const val MAX_RADIO_CONTINUATION_FOLLOWUPS = 2
         /** 1 Hz kısmi güncelleme; 30 sn'de bir tam reconcile (chronometer/süre tazeleme). */
         private const val WIDGET_FULL_RECONCILE_TICKS = 30
-        /** Otomatik akış-kurtarma gecikmesi: red penceresinin (rate-limit) geçmesine zaman tanır. */
-        private const val AUTO_RETRY_DELAY_MS = 6_000L
+        /** Otomatik akış-kurtarma başlangıç gecikmesi: hızlı yerinde kurtarma. */
+        private const val AUTO_RETRY_DELAY_MS = 1_000L
+        private const val MAX_MID_TRACK_RETRIES = 3
+        private const val MAX_CONSECUTIVE_TRACK_ERRORS = 4
+        private const val TRANSIENT_OFFLINE_WAIT_MS = 15_000L
     }
 }
 
@@ -1652,9 +1959,36 @@ class DownsampledBitmapLoader(
                 scaleDownIfNeeded(bitmap, reqWidth, reqHeight)
             }
             "content" -> {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IOException("Could not open content URI: $uri")
-                decodeSampledBitmap(bytes, reqWidth, reqHeight)
+                val streamBitmap = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { decodeSampledBitmap(it, reqWidth, reqHeight) }
+                }.getOrNull()
+                if (streamBitmap != null) return streamBitmap
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val thumbBitmap = runCatching {
+                        context.contentResolver.loadThumbnail(uri, Size(reqWidth, reqHeight), null)
+                    }.getOrNull()
+                    if (thumbBitmap != null) {
+                        return scaleDownIfNeeded(thumbBitmap, reqWidth, reqHeight)
+                    }
+                }
+
+                val embeddedBytes = runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }.getOrNull()
+                if (embeddedBytes != null) {
+                    return decodeSampledBitmap(embeddedBytes, reqWidth, reqHeight)
+                }
+
+                throw IOException("Could not open content URI: $uri")
             }
             "http", "https" -> {
                 val connection = (java.net.URL(uri.toString()).openConnection() as java.net.HttpURLConnection).apply {
@@ -1765,5 +2099,205 @@ internal fun selectRadioSessionSeed(
         nextLoadedForVideoId = videoId,
         nextContinuationToken = if (seedChanged) null else currentContinuationToken,
         shouldLoad = true,
+    )
+}
+
+/**
+ * R3 — Bildirim ve kilit ekranı özel komut düğmeleri (Media3 1.9.4):
+ * `X` kapatma düğmesi her zaman ilk sırada (`SLOT_FORWARD_SECONDARY` + `SLOT_OVERFLOW`)
+ * konumlandırılır ki tek veya çift özel yuva sunan SystemUI yüzeylerinde `X` görünür kalsın.
+ */
+@OptIn(UnstableApi::class)
+internal fun buildPlaybackControlButtons(isLiked: Boolean): ImmutableList<CommandButton> {
+    val closeButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+        .setDisplayName("Kapat")
+        .setSessionCommand(SessionCommand(PlaybackService.COMMAND_CLOSE, Bundle.EMPTY))
+        .setCustomIconResId(R.drawable.ic_close)
+        .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
+        .build()
+
+    val likeButton = CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+        .setDisplayName(if (isLiked) "Beğenildi" else "Beğen")
+        .setSessionCommand(SessionCommand(PlaybackService.COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
+        .setCustomIconResId(if (isLiked) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline)
+        .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
+        .build()
+
+    return ImmutableList.of(closeButton, likeButton)
+}
+
+internal fun computePersistedSnapshotSignature(
+    snapshot: com.ysiken.music.data.player.PlaybackPersistence.PersistedPlayback,
+): Long {
+    var hash = 1469598103934665603L
+    hash = 31L * hash + snapshot.index
+    hash = 31L * hash + snapshot.tracks.size
+    for (track in snapshot.tracks) {
+        hash = 31L * hash + track.videoId.hashCode()
+        hash = 31L * hash + track.source.hashCode()
+    }
+    return hash
+}
+
+internal fun shouldApplyPersistedRestore(
+    entryGeneration: Long,
+    currentGeneration: Long,
+    currentMediaItemCount: Int,
+    snapshotTrackCount: Int,
+    sessionClearedByUser: Boolean,
+): Boolean {
+    if (sessionClearedByUser) return false
+    if (entryGeneration != currentGeneration) return false
+    if (currentMediaItemCount > 0) return false
+    if (snapshotTrackCount <= 0) return false
+    return true
+}
+
+internal enum class MidTrackRecoveryAction {
+    RETRY_IN_PLACE,
+    SKIP_NEXT,
+    PAUSE_AND_AWAIT_NETWORK,
+}
+
+internal data class MidTrackRecoveryDecision(
+    val action: MidTrackRecoveryAction,
+    val invalidateUrl: Boolean = false,
+    val clearIncompleteCache: Boolean = false,
+    val retryDelayMs: Long = 0L,
+    val nextAttemptCount: Int = 0,
+    val preservePlayWhenReady: Boolean = true,
+)
+
+internal fun extractHttpResponseCode(error: Throwable?): Int? {
+    for (cause in generateSequence(error) { it.cause }) {
+        if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            return cause.responseCode
+        }
+        val msg = cause.message.orEmpty()
+        val match = Regex("""(?:Response code:\s*|HTTP\s+)(\d{3})""").find(msg)
+        if (match != null) {
+            return match.groupValues[1].toIntOrNull()
+        }
+        if (msg.contains("403 Forbidden", ignoreCase = true)) return 403
+        if (msg.contains("410 Gone", ignoreCase = true)) return 410
+        if (msg.contains("416", ignoreCase = true) && msg.contains("Range", ignoreCase = true)) return 416
+    }
+    return null
+}
+
+internal fun collectCauseMessages(error: Throwable?): List<String> =
+    generateSequence(error) { it.cause }
+        .mapNotNull { it.message }
+        .toList()
+
+internal fun midTrackRetryDelayMs(attemptCount: Int, isHttpAuthExpire: Boolean): Long {
+    if (isHttpAuthExpire) {
+        return if (attemptCount <= 0) 300L else 1_000L
+    }
+    return when (attemptCount.coerceAtLeast(0)) {
+        0 -> 500L
+        1 -> 1_200L
+        else -> 2_000L
+    }
+}
+
+internal fun classifyMidTrackRecovery(
+    errorCode: Int,
+    httpResponseCode: Int?,
+    causeMessages: List<String>,
+    isRemoteStream: Boolean,
+    networkState: com.ysiken.music.core.network.EffectiveNetworkState,
+    attemptCount: Int,
+    maxRetries: Int = 3,
+    playWhenReady: Boolean,
+): MidTrackRecoveryDecision {
+    if (networkState == com.ysiken.music.core.network.EffectiveNetworkState.OFFLINE_FORCED) {
+        return MidTrackRecoveryDecision(
+            action = MidTrackRecoveryAction.SKIP_NEXT,
+            preservePlayWhenReady = playWhenReady,
+        )
+    }
+
+    if (networkState == com.ysiken.music.core.network.EffectiveNetworkState.OFFLINE_AUTO) {
+        return if (isRemoteStream && attemptCount < maxRetries) {
+            MidTrackRecoveryDecision(
+                action = MidTrackRecoveryAction.PAUSE_AND_AWAIT_NETWORK,
+                invalidateUrl = false,
+                clearIncompleteCache = false,
+                retryDelayMs = midTrackRetryDelayMs(attemptCount, isHttpAuthExpire = false),
+                nextAttemptCount = attemptCount + 1,
+                preservePlayWhenReady = playWhenReady,
+            )
+        } else {
+            MidTrackRecoveryDecision(
+                action = MidTrackRecoveryAction.SKIP_NEXT,
+                preservePlayWhenReady = playWhenReady,
+            )
+        }
+    }
+
+    if (!isRemoteStream) {
+        return MidTrackRecoveryDecision(
+            action = MidTrackRecoveryAction.SKIP_NEXT,
+            preservePlayWhenReady = playWhenReady,
+        )
+    }
+
+    val is416 = errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+        httpResponseCode == 416
+    val isParseError = errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+    val isHttpAuthExpire = httpResponseCode == 403 || httpResponseCode == 410 ||
+        causeMessages.any {
+            it.contains("Response code: 403") ||
+                it.contains("Response code: 410") ||
+                it.contains("403 Forbidden", ignoreCase = true) ||
+                it.contains("410 Gone", ignoreCase = true)
+        }
+    val isHttpStatusRecoverable = errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+        (httpResponseCode != null && (httpResponseCode >= 500 || httpResponseCode == 408 || httpResponseCode == 429))
+    val isNetworkOrIo = errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+        errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+        causeMessages.any {
+            it.contains("timeout", ignoreCase = true) ||
+                it.contains("Canceled", ignoreCase = true) ||
+                it.contains("EOF", ignoreCase = true) ||
+                it.contains("Socket", ignoreCase = true)
+        }
+    val isResolveFailure = causeMessages.any {
+        it.contains("Akış çözümlenemedi") || it.contains("Uygun ses akışı yok")
+    }
+
+    val isRecoverable = is416 || isParseError || isHttpAuthExpire ||
+        isHttpStatusRecoverable || isNetworkOrIo || isResolveFailure
+    if (!isRecoverable) {
+        return MidTrackRecoveryDecision(
+            action = MidTrackRecoveryAction.SKIP_NEXT,
+            preservePlayWhenReady = playWhenReady,
+        )
+    }
+
+    val effectiveMax = if (isHttpAuthExpire && !is416 && !isParseError) {
+        minOf(maxRetries, 2)
+    } else {
+        maxRetries
+    }
+    if (attemptCount >= effectiveMax) {
+        return MidTrackRecoveryDecision(
+            action = MidTrackRecoveryAction.SKIP_NEXT,
+            preservePlayWhenReady = playWhenReady,
+        )
+    }
+
+    return MidTrackRecoveryDecision(
+        action = MidTrackRecoveryAction.RETRY_IN_PLACE,
+        invalidateUrl = true,
+        clearIncompleteCache = is416 || isParseError,
+        retryDelayMs = midTrackRetryDelayMs(attemptCount, isHttpAuthExpire = isHttpAuthExpire),
+        nextAttemptCount = attemptCount + 1,
+        preservePlayWhenReady = playWhenReady,
     )
 }

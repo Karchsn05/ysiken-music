@@ -2,8 +2,11 @@ package com.ysiken.music.ui.library
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ysiken.music.core.common.ImmutableList
+import com.ysiken.music.core.common.toImmutableList
 import com.ysiken.music.core.common.toSong
 import com.ysiken.music.core.common.toSongEntity
+import com.ysiken.music.core.database.PlaylistCoverSongTuple
 import com.ysiken.music.core.database.PlaylistEntity
 import com.ysiken.music.core.database.SongEntity
 import com.ysiken.music.core.player.PlayerConnection
@@ -15,6 +18,7 @@ import com.ysiken.music.domain.repository.DownloadRepository
 import com.ysiken.music.domain.repository.LibraryRepository
 import com.ysiken.music.ui.toggleSelectionId
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +27,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -175,11 +180,8 @@ class LibraryViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
-    val playlistCoverPreviews: StateFlow<Map<Long, List<Any?>>> =
-        libraryRepository.playlistCoverSongTuples()
-            .map { tuples ->
-                tuples.groupBy({ it.playlistId }) { coverThumbModel(it.localThumbPath, it.thumbnail) }
-            }
+    val playlistCoverPreviews: StateFlow<Map<Long, ImmutableList<Any?>>> =
+        playlistCoverPreviewFlow(libraryRepository.playlistCoverSongTuples())
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     // ═══ REV11 Görev B — uzun liste performansı (SAYFALAMA) ═══════════════════
@@ -932,3 +934,13 @@ internal fun deviceAudioStateFor(
     tracks.isEmpty() -> DeviceAudioLibraryState.Empty
     else -> DeviceAudioLibraryState.Ready(tracks)
 }
+
+internal fun playlistCoverPreviewFlow(
+    tuplesFlow: Flow<List<PlaylistCoverSongTuple>>,
+): Flow<Map<Long, ImmutableList<Any?>>> =
+    tuplesFlow
+        .map { tuples ->
+            tuples.groupBy({ it.playlistId }) { coverThumbModel(it.localThumbPath, it.thumbnail) }
+                .mapValues { (_, models) -> models.toImmutableList() }
+        }
+        .flowOn(Dispatchers.IO)

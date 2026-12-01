@@ -12,30 +12,36 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ysiken.music.core.common.ImmutableList
 import com.ysiken.music.core.database.SongEntity
-import com.ysiken.music.core.network.parser.lowResThumbnail
-import java.io.File
+import com.ysiken.music.ui.cover.isReadableLocalCoverPath
+import com.ysiken.music.ui.cover.normalizeThumbnailCandidate
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 
 /**
- * SongItem ile aynı öncelik: yerel indirilmiş thumb dosyası → localCoverPath → uzak thumbnail.
+ * SongItem ile aynı öncelik: yerel indirilmiş thumb yolu → localCoverPath → uzak thumbnail.
+ * Saf O(1) string/URI çözümlemesidir; Main Thread'de disk `stat()` yapmaz.
  */
-fun coverThumbModel(localThumbPath: String?, thumbnail: String, localCoverPath: String? = null): Any? = when {
-    !localThumbPath.isNullOrBlank() -> localThumbPath
-    !localCoverPath.isNullOrBlank() -> localCoverPath
-    thumbnail.isNotBlank() -> lowResThumbnail(thumbnail)
-    else -> null
+fun coverThumbModel(localThumbPath: String?, thumbnail: String, localCoverPath: String? = null): Any? {
+    val trimmedThumb = localThumbPath?.trim()
+    if (isReadableLocalCoverPath(trimmedThumb)) return trimmedThumb
+    val trimmedCover = localCoverPath?.trim()
+    if (isReadableLocalCoverPath(trimmedCover)) return trimmedCover
+    return normalizeThumbnailCandidate(thumbnail, preferHighRes = false)
 }
 
 fun SongEntity.coverThumbModel(): Any? = coverThumbModel(localThumbPath, thumbnail, localCoverPath)
 
 /**
- * Tek mozaik hücresi: görsel varsa kırpılmış thumbnail, yoksa nota rozeti.
+ * Tek mozaik hücresi: görsel varsa kırpılmış thumbnail, yoksa veya yüklenemezse nota rozeti.
  */
 @Composable
 fun PlaylistCoverCell(model: Any?, modifier: Modifier = Modifier) {
@@ -46,7 +52,8 @@ fun PlaylistCoverCell(model: Any?, modifier: Modifier = Modifier) {
         if (model != null) {
             val context = androidx.compose.ui.platform.LocalContext.current
             val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-            val request = androidx.compose.runtime.remember(model, isLowSpec) {
+            val brandLogoPainter = rememberBrandLogoCoverPainter()
+            val request = remember(model, isLowSpec, context) {
                 coil.request.ImageRequest.Builder(context)
                     .data(model)
                     .size(if (isLowSpec) 96 else 128)
@@ -59,6 +66,8 @@ fun PlaylistCoverCell(model: Any?, modifier: Modifier = Modifier) {
                 model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                error = brandLogoPainter,
+                fallback = brandLogoPainter,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -66,7 +75,7 @@ fun PlaylistCoverCell(model: Any?, modifier: Modifier = Modifier) {
                 Icons.Filled.MusicNote,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(20.dp).testTag("playlist_cover_fallback"),
             )
         }
     }
@@ -77,7 +86,7 @@ fun PlaylistCoverCell(model: Any?, modifier: Modifier = Modifier) {
  */
 @Composable
 fun PlaylistCoverMosaic(
-    models: List<Any?>,
+    models: ImmutableList<Any?>,
     modifier: Modifier = Modifier,
 ) {
     val slice = models.take(4)

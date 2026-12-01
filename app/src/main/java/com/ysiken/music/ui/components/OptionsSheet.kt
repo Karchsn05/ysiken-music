@@ -69,6 +69,8 @@ import com.ysiken.music.core.common.toSong
 import com.ysiken.music.core.database.PlaylistEntity
 import com.ysiken.music.core.database.SongEntity
 import com.ysiken.music.domain.model.Song
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 
 sealed interface SongOption {
     data object AddToQueue : SongOption
@@ -140,24 +142,21 @@ fun OptionsSheet(
             ) {
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-                val localArtPath = song.localThumbPath ?: song.localCoverPath
-                val hasThumb = !localArtPath.isNullOrBlank() || song.thumbnail.isNotBlank() || (song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:"))
-                val thumbModel: Any = remember(localArtPath, song.thumbnail, song.videoId, isLowSpec) {
-                    val modelData: Any = when {
-                        !localArtPath.isNullOrBlank() -> localArtPath
-                        song.thumbnail.isNotBlank() -> com.ysiken.music.core.network.parser.lowResThumbnail(song.thumbnail)
-                        song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-                        else -> ""
+                val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
+                    song.coverModel(preferHighRes = false)
+                }
+                val thumbModel = remember(coverModel, isLowSpec, context) {
+                    coverModel?.let { modelData ->
+                        coil.request.ImageRequest.Builder(context)
+                            .data(modelData)
+                            .size(if (isLowSpec) 92 else 138)
+                            .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
+                            .allowHardware(!isLowSpec)
+                            .crossfade(false)
+                            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                            .build()
                     }
-                    coil.request.ImageRequest.Builder(context)
-                        .data(modelData)
-                        .size(if (isLowSpec) 92 else 138)
-                        .bitmapConfig(if (isLowSpec) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.HARDWARE)
-                        .allowHardware(!isLowSpec)
-                        .crossfade(false)
-                        .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                        .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                        .build()
                 }
                 Box(
                     modifier = Modifier
@@ -165,19 +164,21 @@ fun OptionsSheet(
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (!hasThumb) {
+                    if (thumbModel == null) {
                         com.ysiken.music.ui.cover.SongCover(
                             title = song.title,
                             artist = song.artist,
                             modifier = Modifier.fillMaxSize(),
                             cornerRadius = 10.dp,
                         )
-                    }
-                    if (hasThumb) {
+                    } else {
+                        val brandLogoPainter = rememberBrandLogoCoverPainter()
                         coil.compose.AsyncImage(
                             model = thumbModel,
                             contentDescription = null,
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            error = brandLogoPainter,
+                            fallback = brandLogoPainter,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

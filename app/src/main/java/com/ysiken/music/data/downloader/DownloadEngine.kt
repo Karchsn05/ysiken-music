@@ -100,6 +100,9 @@ class DownloadEngine @Inject constructor(
      *  duruma geçince (doğal bitiş / kesilme) kayıt düşülür — harita şişmez. */
     private val taskOrigins = ConcurrentHashMap<String, DownloadOrigin>()
 
+    /** M3 — kesilen indirme görevlerinin thumbnail bilgisini restorePending'e taşır. */
+    private val taskThumbnails = ConcurrentHashMap<String, String>()
+
     var onIdle: (() -> Unit)? = null
 
     init {
@@ -303,11 +306,14 @@ class DownloadEngine @Inject constructor(
                         )
                 }
                 taskOrigins[song.videoId] = DownloadOrigin.NETWORK
+                val thumb = request.thumbnailUrl.ifBlank { song.thumbnail }
+                if (thumb.isNotBlank()) taskThumbnails[song.videoId] = thumb
                 jobs[song.videoId] = scope.launch {
                     parallelism.withPermit { download(song) }
                     mutex.withLock {
                         jobs.remove(song.videoId)
                         taskOrigins.remove(song.videoId)
+                        taskThumbnails.remove(song.videoId)
                         if (jobs.isEmpty()) onIdle?.invoke()
                     }
                 }
@@ -372,11 +378,13 @@ class DownloadEngine @Inject constructor(
                             )
                     }
                     taskOrigins[song.videoId] = DownloadOrigin.CACHE
+                    if (song.thumbnail.isNotBlank()) taskThumbnails[song.videoId] = song.thumbnail
                     jobs[song.videoId] = scope.launch {
                         parallelism.withPermit { downloadFromCache(song) }
                         mutex.withLock {
                             jobs.remove(song.videoId)
                             taskOrigins.remove(song.videoId)
+                            taskThumbnails.remove(song.videoId)
                             if (jobs.isEmpty()) onIdle?.invoke()
                         }
                     }
@@ -454,9 +462,10 @@ class DownloadEngine @Inject constructor(
             val (task, job) = activeAndJob
             job?.cancelAndJoin()
             val origin = taskOrigins.remove(videoId) ?: DownloadOrigin.NETWORK
+            val thumbnail = taskThumbnails.remove(videoId).orEmpty()
             deletePartFilesFor(videoId)
             runCatching { downloadQueueDao.delete(videoId) }
-            PendingDownload(task.videoId, task.title, task.artist, origin)
+            PendingDownload(task.videoId, task.title, task.artist, origin, thumbnail)
         }
 
     /**
@@ -473,7 +482,12 @@ class DownloadEngine @Inject constructor(
         scope.launch {
             items.forEach { item ->
                 val hifiTrack = hifiTracks[item.videoId]
-                val song = Song(videoId = item.videoId, title = item.title, artist = item.artist)
+                val song = Song(
+                    videoId = item.videoId,
+                    title = item.title,
+                    artist = item.artist,
+                    thumbnail = item.thumbnail,
+                )
                 when (restoreRouteFor(item, hasHifiRecord = hifiTrack != null)) {
                     RestoreRoute.HIFI -> enqueueHiFi(requireNotNull(hifiTrack))
                     RestoreRoute.CACHE -> enqueueFromCache(song)
@@ -560,7 +574,31 @@ class DownloadEngine @Inject constructor(
                 "${com.ysiken.music.core.common.safeFileName(artist)} - ${com.ysiken.music.core.common.safeFileName(track.title)}.$ext",
             )
             moveFileAtomically(stagingFile, target)
-            runCatching { tagger.tag(target, artist, track.title, null, null, null) }
+            val embeddedArtwork = runCatching { tagger.extractEmbeddedArtwork(target) }.getOrNull()
+            val coversDir = File(context.filesDir, "covers").apply { if (!exists()) mkdirs() }
+            val coverStem = tagger.safeCoverStem(taskId)
+            val thumbFile = File(coversDir, "${coverStem}_thumb.jpg")
+            val coverFile = File(coversDir, "${coverStem}_cover.jpg")
+            if (embeddedArtwork != null && embeddedArtwork.isNotEmpty()) {
+                runCatching { thumbFile.writeBytes(embeddedArtwork) }
+                runCatching { coverFile.writeBytes(embeddedArtwork) }
+            }
+            runCatching {
+                tagger.tag(
+                    file = target,
+                    artist = artist,
+                    title = track.title,
+                    album = track.album.takeIf { it.isNotBlank() },
+                    thumbnailUrl = null,
+                    artworkBytes = null,
+                )
+            }
+
+            val localThumbPath = thumbFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+            val localCoverPath = coverFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+            val resolvedThumbUri = thumbFile.takeIf { it.exists() && it.length() > 0L }
+                ?.let { Uri.fromFile(it).toString() }
+                .orEmpty()
 
             libraryRepository.addDownloaded(
                 song = Song(
@@ -568,10 +606,15 @@ class DownloadEngine @Inject constructor(
                     title = track.title,
                     artist = artist,
                     durationSec = track.durationSec,
-                    thumbnail = "",
+                    thumbnail = resolvedThumbUri,
+                    localThumbPath = localThumbPath,
+                    localCoverPath = localCoverPath,
+                    albumName = track.album.takeIf { it.isNotBlank() },
                 ),
                 filePath = target.absolutePath,
                 sizeBytes = target.length(),
+                localThumbPath = localThumbPath,
+                localCoverPath = localCoverPath,
             )
             update(taskId) { it.copy(status = DownloadStatus.COMPLETED, progress = 100) }
             android.util.Log.i(TAG, "Hi-Fi download finished: ${target.name} (${target.length()} bytes)")
@@ -925,41 +968,59 @@ class DownloadEngine @Inject constructor(
         finalFile: File,
     ) {
         val coversDir = File(context.filesDir, "covers").apply { if (!exists()) mkdirs() }
-        val thumbFile = File(coversDir, "${song.videoId}_thumb.jpg")
-        val coverFile = File(coversDir, "${song.videoId}_cover.jpg")
+        val coverStem = tagger.safeCoverStem(song.videoId)
+        val thumbFile = File(coversDir, "${coverStem}_thumb.jpg")
+        val coverFile = File(coversDir, "${coverStem}_cover.jpg")
 
         val highUrl = com.ysiken.music.core.network.parser.highResThumbnail(actualThumb)
         val lowUrl = com.ysiken.music.core.network.parser.lowResThumbnail(actualThumb)
+        val isYt = CoverRepairManager.isYouTubeVideoId(song.videoId)
 
         // Canonical i.ytimg.com/vi/<id>/ URLs always exist for any video, so they
         // serve as a bulletproof fallback when the parsed thumbnail URL 404s.
         suspend fun fetchBytes(vararg urls: String): ByteArray? {
             for (url in urls) {
                 if (url.isBlank()) continue
+                if (!url.startsWith("http://") && !url.startsWith("https://")) continue
                 runCatching { return innertubeClient.getBytes(url).takeIf { it.isNotEmpty() } }
             }
             return null
         }
 
-        val highBytes = fetchBytes(
-            highUrl,
-            "https://i.ytimg.com/vi/${song.videoId}/maxresdefault.jpg",
-            "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg",
-        )
+        val fetchedHigh = if (isYt) {
+            fetchBytes(
+                highUrl,
+                "https://i.ytimg.com/vi/${song.videoId}/maxresdefault.jpg",
+                "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg",
+            )
+        } else {
+            fetchBytes(highUrl)
+        }
+
+        val fetchedLow = if (lowUrl == highUrl) {
+            fetchedHigh
+        } else if (isYt) {
+            fetchBytes(
+                lowUrl,
+                "https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg",
+            )
+        } else {
+            fetchBytes(lowUrl)
+        }
+
+        val embeddedFallback = if (fetchedHigh == null && fetchedLow == null) {
+            runCatching { tagger.extractEmbeddedArtwork(finalFile) }.getOrNull()
+        } else null
+
+        val highBytes = fetchedHigh ?: embeddedFallback
+        val lowBytes = fetchedLow ?: highBytes
 
         if (highBytes != null) {
             runCatching { coverFile.writeBytes(highBytes) }
         }
 
-        val lowBytes = if (lowUrl == highUrl) highBytes else fetchBytes(
-            lowUrl,
-            "https://i.ytimg.com/vi/${song.videoId}/mqdefault.jpg",
-        )
-
         if (lowBytes != null) {
             runCatching { thumbFile.writeBytes(lowBytes) }
-        } else if (highBytes != null) {
-            runCatching { thumbFile.writeBytes(highBytes) }
         }
 
         try {
@@ -977,8 +1038,8 @@ class DownloadEngine @Inject constructor(
                 title = actualTitle,
                 thumbnail = lowUrl,
                 thumbnailHigh = highUrl,
-                localThumbPath = thumbFile.takeIf { it.exists() }?.absolutePath,
-                localCoverPath = coverFile.takeIf { it.exists() }?.absolutePath,
+                localThumbPath = thumbFile.takeIf { it.exists() && it.isFile && it.length() > 0L }?.absolutePath,
+                localCoverPath = coverFile.takeIf { it.exists() && it.isFile && it.length() > 0L }?.absolutePath,
             )
             libraryRepository.addDownloaded(
                 song = finalSong,
@@ -1382,6 +1443,7 @@ data class PendingDownload(
     val title: String,
     val artist: String = "",
     val origin: DownloadOrigin = DownloadOrigin.NETWORK,
+    val thumbnail: String = "",
 )
 
 /** A9 (rev10) — restore yönlendirme kararı (saf; unit test kontratı):

@@ -58,6 +58,8 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.ysiken.music.core.common.formatDuration
 import com.ysiken.music.domain.model.Song
+import com.ysiken.music.ui.cover.coverModel
+import com.ysiken.music.ui.cover.rememberBrandLogoCoverPainter
 
 private val ThumbPlaceholderBg = Color(0xFF1E1E1E)
 private val SelectionOverlayScrim = Color(0x59000000) // Black @ 35% alpha — zero-allocation constant
@@ -147,26 +149,23 @@ fun SongItem(
     ) {
         val context = LocalContext.current
         val isLowSpec = com.ysiken.music.core.util.DevicePerformanceManager.rememberIsLowSpecDevice()
-        val localArtPath = song.localThumbPath ?: song.localCoverPath
-        val hasThumb = !localArtPath.isNullOrBlank() || song.thumbnail.isNotBlank() || (song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:"))
-        val imageRequest = remember(song.videoId, localArtPath, song.thumbnail, isLowSpec) {
-            val modelData: Any = when {
-                !localArtPath.isNullOrBlank() -> localArtPath
-                song.thumbnail.isNotBlank() -> com.ysiken.music.core.network.parser.lowResThumbnail(song.thumbnail)
-                song.videoId.isNotBlank() && !song.videoId.startsWith("device-audio:") -> "https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg"
-                else -> ""
+        val coverModel = remember(song.videoId, song.localThumbPath, song.localCoverPath, song.thumbnailHigh, song.thumbnail) {
+            song.coverModel(preferHighRes = false)
+        }
+        val imageRequest = remember(coverModel, isLowSpec, context) {
+            coverModel?.let { modelData ->
+                // B1 — düşük segmentte 100px decode (50dp kutu için yeterli): heap/GPU kazancı
+                val thumbPx = if (isLowSpec) 100 else 150
+                ImageRequest.Builder(context)
+                    .data(modelData)
+                    .size(thumbPx, thumbPx)
+                    .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
+                    .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
             }
-            // B1 — düşük segmentte 100px decode (50dp kutu için yeterli): heap/GPU kazancı
-            val thumbPx = if (isLowSpec) 100 else 150
-            ImageRequest.Builder(context)
-                .data(modelData)
-                .size(thumbPx, thumbPx)
-                .bitmapConfig(if (com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps) android.graphics.Bitmap.Config.HARDWARE else android.graphics.Bitmap.Config.RGB_565)
-                .allowHardware(com.ysiken.music.core.util.DevicePerformanceManager.canUseHardwareBitmaps)
-                .crossfade(false)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .build()
         }
 
         val primaryColor = MaterialTheme.colorScheme.primary
@@ -178,22 +177,23 @@ fun SongItem(
                 .clip(SongItemThumbnailShape),
             contentAlignment = Alignment.Center,
         ) {
-            // Kapak görseli varsa marka logosu + gradyan fallback'i hiç çizme:
-            // görselin altında kalan bu vektör/gradyan katmanı her satırda
-            // GPU overdraw ve BoxWithConstraints subcomposition maliyeti üretiyordu.
-            if (!hasThumb) {
+            // Kapak modeli yoksa başlangıçta statik SongCover çizilir; model varsa
+            // yükleme/hata durumunda Compose ağacı değişmez (sıfır recomposition error Painter).
+            if (imageRequest == null) {
                 com.ysiken.music.ui.cover.SongCover(
                     title = song.title,
                     artist = song.artist,
                     modifier = Modifier.fillMaxSize(),
                     cornerRadius = 8.dp,
                 )
-            }
-            if (hasThumb) {
+            } else {
+                val brandLogoPainter = rememberBrandLogoCoverPainter()
                 AsyncImage(
                     model = imageRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    error = brandLogoPainter,
+                    fallback = brandLogoPainter,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

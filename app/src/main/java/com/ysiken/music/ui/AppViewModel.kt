@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -162,6 +163,7 @@ class AppViewModel @Inject constructor(
     /** Beğenilen videoId'leri — 3-nokta menüsündeki beğen ikonu için. */
     val likedIds: StateFlow<Set<String>> = libraryRepository.likedVideoIds()
         .map { it.toSet() }
+        .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
@@ -169,6 +171,7 @@ class AppViewModel @Inject constructor(
      *  kuralı için. */
     private val downloadedIds: StateFlow<Set<String>> = libraryRepository.downloadedVideoIds()
         .map { it.toSet() }
+        .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
