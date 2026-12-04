@@ -20,12 +20,12 @@ This document records the open-source libraries, tools, and upstream reference a
 
 | Library | Artifact / Coordinate | Version | License | Usage Area |
 |---|---|---|---|---|
-| **AndroidX Media3 (ExoPlayer)** | `androidx.media3:media3-{exoplayer,session,datasource,datasource-okhttp,ui}` | `1.4.1` | Apache-2.0 | Media playback engine, `MediaSessionService`, `SimpleCache`, `CacheDataSource`, and OkHttp data sources (`core/player/**`, `data/downloader/DownloadEngine.kt`). |
-| **AndroidX Room** | `androidx.room:room-{runtime,ktx,compiler}` | `2.6.1` | Apache-2.0 | Local SQLite database, DAOs, and migrations (`core/database/**`). |
+| **AndroidX Media3 (ExoPlayer)** | `androidx.media3:media3-{exoplayer,session,datasource,datasource-okhttp,ui}` | `1.9.4` | Apache-2.0 | Media playback engine, `MediaSessionService`, `SimpleCache`, `CacheDataSource`, and OkHttp data sources (`core/player/**`, `data/downloader/DownloadEngine.kt`). |
+| **AndroidX Room** | `androidx.room:room-{runtime,ktx,compiler}` | `2.7.2` | Apache-2.0 | Local SQLite database, DAOs, and migrations (`core/database/**`). |
 | **AndroidX Jetpack Compose** | `androidx.compose.*` (`compose-bom` `2025.10.01`, `compose-ui` `1.9.5`) | `1.9.5` | Apache-2.0 | Declarative UI screens, animations, and material components (`ui/**`, `MainActivity.kt`). |
 | **AndroidX Core / Lifecycle / Activity / Navigation / Palette / ExifInterface / ProfileInstaller / Splashscreen** | `androidx.core:core-ktx`, `androidx.lifecycle:*`, `androidx.activity:activity-compose`, `androidx.navigation:navigation-compose`, `androidx.palette:palette-ktx`, `androidx.exifinterface:exifinterface`, `androidx.profileinstaller:profileinstaller`, `androidx.core:core-splashscreen` | See `libs.versions.toml` | Apache-2.0 | App lifecycle, navigation graph, artwork color extraction fallback, EXIF handling, baseline profile installation, and splash screen. |
-| **Dagger Hilt** | `com.google.dagger:hilt-android`, `androidx.hilt:hilt-navigation-compose` | `2.56.2` / `1.2.0` | Apache-2.0 | Dependency injection across repositories, services, and ViewModels (`di/**`). |
-| **Kotlin & Kotlinx (Coroutines, Serialization)** | `org.jetbrains.kotlin:*`, `org.jetbrains.kotlinx:kotlinx-coroutines-{android,guava}`, `org.jetbrains.kotlinx:kotlinx-serialization-json` | `2.1.20` / `1.9.0` / `1.7.3` | Apache-2.0 | Language runtime, structured concurrency, and JSON serialization (`core/network/**`, `data/**`). |
+| **Dagger Hilt** | `com.google.dagger:hilt-android`, `androidx.hilt:hilt-navigation-compose` | `2.59.2` / `1.2.0` | Apache-2.0 | Dependency injection across repositories, services, and ViewModels (`di/**`). |
+| **Kotlin & Kotlinx (Coroutines, Serialization)** | `org.jetbrains.kotlin:*`, `org.jetbrains.kotlinx:kotlinx-coroutines-{android,guava}`, `org.jetbrains.kotlinx:kotlinx-serialization-json` | `2.2.10` / `1.9.0` / `1.7.3` | Apache-2.0 | Language runtime, structured concurrency, and JSON serialization (`core/network/**`, `data/**`). |
 | **OkHttp** | `com.squareup.okhttp3:okhttp` | `4.12.0` | Apache-2.0 | HTTP networking, multi-segment downloads, InnerTube & sync requests (`core/network/**`, `data/downloader/**`, `data/sync/**`). |
 | **Coil Compose** | `io.coil-kt:coil-compose` | `2.7.0` | Apache-2.0 | Asynchronous album art and thumbnail loading in Compose UI (`ui/**`). |
 | **Kyant0 Backdrop** | `io.github.kyant0:backdrop` | `1.0.0` | Apache-2.0 | Real-time liquid-glass backdrop blur and refraction UI effects (`ui/**`). |
@@ -36,9 +36,28 @@ This document records the open-source libraries, tools, and upstream reference a
 | Library | Artifact / Coordinate | Version | License | Usage Area |
 |---|---|---|---|---|
 | **JUnit 4** | `junit:junit` | `4.13.2` | EPL-1.0 | Unit test runner (`app/src/test/**`). |
-| **Robolectric** | `org.robolectric:robolectric` | `4.14.1` | MIT | Android framework unit testing without emulator (`app/src/test/**`). |
+| **Robolectric** | `org.robolectric:robolectric` | `4.18.1` | MIT | Android framework unit testing without emulator (`app/src/test/**`). |
 | **OkHttp MockWebServer** | `com.squareup.okhttp3:mockwebserver` | `4.12.0` | Apache-2.0 | Local HTTP stubbing for network & pagination tests. |
-| **Roborazzi** | `io.github.takahirom.roborazzi:roborazzi*` | `1.40.0` | Apache-2.0 | Compose UI screenshot regression tests. |
+| **Roborazzi** | `io.github.takahirom.roborazzi:roborazzi*` | `1.80.0` | Apache-2.0 | Compose UI screenshot regression tests. |
+
+---
+
+## 2b. Fonts
+
+| Font | Version | License | Usage |
+|---|---|---|---|
+| **Inter** | `app/src/main/res/font/inter_{regular,medium,semibold,bold}.ttf` | SIL Open Font License 1.1 (OFL-1.1) | Application UI typography. |
+
+### SIL Open Font License 1.1 — Inter
+
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+The full license text is in [`LICENSES/OFL-1.1.txt`](LICENSES/OFL-1.1.txt).
+This license is available with a FAQ at: https://openfontlicense.org.
+The Font Software may be used, studied, modified and redistributed freely as
+long as it is not sold by itself. The reserved font name "Inter" may not be
+used for modified versions without permission.
 
 ---
 

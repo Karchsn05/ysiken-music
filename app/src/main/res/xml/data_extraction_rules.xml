@@ -15,6 +15,8 @@
         <exclude domain="file" path="auth/" />
         <exclude domain="file" path="covers/" />
         <exclude domain="file" path="songs/" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="root" path="app_textures/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="ysiken_auth_secure.xml" />
@@ -22,5 +24,7 @@
         <exclude domain="file" path="auth/" />
         <exclude domain="file" path="covers/" />
         <exclude domain="file" path="songs/" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="root" path="app_textures/" />
     </device-transfer>
 </data-extraction-rules>

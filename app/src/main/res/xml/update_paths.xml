@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- UpdateRepository.startDownload: setDestinationInExternalFilesDir(DOWNLOADS) -->
+    <!-- O1: indirme uygulamaya özel external-files/Download altında tutulur.
+         Ortak (public) Downloads artık paylaşılmaz. -->
     <external-files-path name="updates" path="Download/" />
-    <!-- Eski sürümlerin public Downloads'a bıraktığı APK'lar için yedek yol -->
-    <external-path name="public_downloads" path="Download/" />
 </paths>

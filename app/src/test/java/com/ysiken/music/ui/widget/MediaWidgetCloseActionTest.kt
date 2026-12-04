@@ -38,7 +38,9 @@ class MediaWidgetCloseActionTest {
             File("src/main/res/layout/widget_media_compact.xml"),
             File("app/src/main/res/layout/widget_media_compact.xml"),
             File("../app/src/main/res/layout/widget_media_compact.xml"),
-            File("c:/ysiken/app/src/main/res/layout/widget_media_compact.xml"),
+            com.ysiken.music.testutil.ProjectPaths.appFile(
+                "src/main/res/layout/widget_media_compact.xml",
+            ),
         )
         return candidates.firstOrNull { it.exists() && it.isFile }
             ?: error("Cannot locate widget_media_compact.xml")

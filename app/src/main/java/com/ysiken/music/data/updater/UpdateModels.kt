@@ -35,8 +35,8 @@ data class GitHubAssetDto(
     val downloadCount: Int = 0,
     /**
      * GitHub Releases v2 asset digest'i: `sha256:<64 hex>`.
-     * Eski yayınlarda / API sürümünde alan yoksa null olabilir; bu yüzden
-     * doğrulama zorunlu değil, yalnız bilgi olarak taşınır.
+     * Eski yayınlarda / API sürümünde alan yoksa null olabilir; O1 gereği
+     * digest yoksa kurulum reddedilir (fail-closed).
      */
     val digest: String? = null,
 )
@@ -58,7 +58,8 @@ data class AppUpdateInfo(
     /**
      * Seçilen APK asset'inin GitHub tarafından bildirilen digest'i
      * (`sha256:<64 hex>`); asset/yayında digest yoksa null.
-     * Bu bir bilgi alanıdır — indirme akışı bugün digest'i doğrulamaz.
+     * O1: indirme sonrası SHA-256 doğrulaması bu değerle yapılır; digest
+     * yoksa kurulum reddedilir (fail-closed).
      */
     val assetDigest: String? = null,
 )

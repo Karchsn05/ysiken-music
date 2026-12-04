@@ -1102,24 +1102,26 @@ fun PlayerScreenContent(
                         Toast.makeText(context, "Jam odası açılamadı — tekrar deneyin", Toast.LENGTH_LONG).show()
                     }
                 }
-                JamControlPill(
-                    jamState = jamState,
-                    onStartHosting = startJamHosting,
-                    onShareInvite = shareJamInvite,
-                    onTransfer = {
-                        if (jamState.guestConnected) {
-                            jamController.transferHost()
-                        }
-                    },
-                    onRequestTakeover = {
-                        jamController.requestTakeover()
-                    },
-                    onLeave = {
-                        jamController.leave()
-                    },
-                    backdrop = backdrop,
-                    glassTint = glassTint,
-                )
+                if (com.ysiken.music.data.jam.JamAvailability.enabled) {
+                    JamControlPill(
+                        jamState = jamState,
+                        onStartHosting = startJamHosting,
+                        onShareInvite = shareJamInvite,
+                        onTransfer = {
+                            if (jamState.guestConnected) {
+                                jamController.transferHost()
+                            }
+                        },
+                        onRequestTakeover = {
+                            jamController.requestTakeover()
+                        },
+                        onLeave = {
+                            jamController.leave()
+                        },
+                        backdrop = backdrop,
+                        glassTint = glassTint,
+                    )
+                }
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

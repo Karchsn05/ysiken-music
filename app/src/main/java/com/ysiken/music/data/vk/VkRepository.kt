@@ -5,8 +5,8 @@ import com.ysiken.music.core.network.InnertubeClient
 import com.ysiken.music.core.common.formatDuration
 import com.ysiken.music.domain.model.HiFiResultItem
 import com.ysiken.music.domain.model.HiFiTrack
-import com.ysiken.music.ui.hifi.AudioFormatFilter
-import com.ysiken.music.ui.hifi.HiFiSource
+import com.ysiken.music.domain.model.AudioFormatFilter
+import com.ysiken.music.domain.model.HiFiSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URLDecoder
@@ -34,7 +34,8 @@ class VkRepository @Inject constructor(
         val cleanToken = token.trim()
         val cookies = resolveCookies(cleanToken)
 
-        Log.d("VkRepository", "search: query='$query', cookiesLen=${cookies.length}, hasRemixsid=${cookies.contains("remixsid")}")
+        // O6: arama sorgusu log'lanmaz (kişisel veri).
+        Log.d("VkRepository", "search: cookiesLen=${cookies.length}, hasRemixsid=${cookies.contains("remixsid")}")
 
         if (cookies.isBlank()) {
             throw IllegalArgumentException("VKontakte oturumu bulunamadı. Lütfen Ayarlar'dan resmi giriş yapın.")

@@ -625,11 +625,20 @@ class PlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            // O5: özel komutlar yalnız kendi paketimizin controller'larına ve
+            // sistem medya bildirimine açılır. Dış uygulamalar standart
+            // oynatıcı komutlarını alır, CLOSE/TOGGLE_LIKE göremez.
+            val trusted = controller.packageName == packageName ||
+                session.isMediaNotificationController(controller)
             val sessionCommands =
-                MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                    .add(SessionCommand(COMMAND_CLOSE, Bundle.EMPTY))
-                    .add(SessionCommand(COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
-                    .build()
+                if (trusted) {
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                        .add(SessionCommand(COMMAND_CLOSE, Bundle.EMPTY))
+                        .add(SessionCommand(COMMAND_TOGGLE_LIKE, Bundle.EMPTY))
+                        .build()
+                } else {
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                }
             val resultBuilder = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
                 .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
@@ -676,6 +685,15 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
+            // O5: ikinci savunma katmanı — komut beyan edilse bile yabancı
+            // paket/controller özel komutu çalıştıramaz.
+            val trusted = controller.packageName == packageName ||
+                session.isMediaNotificationController(controller)
+            if (!trusted) {
+                return com.google.common.util.concurrent.Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED),
+                )
+            }
             when (customCommand.customAction) {
                 COMMAND_CLOSE -> {
                     stopAndClearSession()

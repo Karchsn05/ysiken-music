@@ -16,17 +16,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class HiFiSource(val displayName: String, val subtitle: String, val badge: String) {
-    ARCHIVE("Archive.org", "Internet Archive · CC ve canlı konser kayıtları", "FLAC"),
-    VK("VKontakte", "VK Topluluk · MP3 ve FLAC dokümanları", "MP3/FLAC"),
-}
-
-enum class AudioFormatFilter(val displayName: String, val badge: String, val extension: String?) {
-    ALL("Tüm Kaliteler", "Tümü", null),
-    FLAC("FLAC (Kayıpsız)", "FLAC", "flac"),
-    MP3_320("MP3", "MP3", "mp3"),
-    WAV("WAV (Ham Ses)", "WAV", "wav"),
-}
+// WP-23: tanımlar domain katmanında; UI geriye dönük uyum için alias'lar.
+typealias HiFiSource = com.ysiken.music.domain.model.HiFiSource
+typealias AudioFormatFilter = com.ysiken.music.domain.model.AudioFormatFilter
 
 internal fun isCurrentHiFiSearch(requestId: Long, currentRequestId: Long): Boolean =
     requestId == currentRequestId

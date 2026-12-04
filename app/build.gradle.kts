@@ -17,13 +17,23 @@ ksp {
 val g6RequestedTasks = gradle.startParameter.taskNames.joinToString(" ")
 val g6IsReleasePackagingRun = g6RequestedTasks.contains("release", ignoreCase = true) ||
     g6RequestedTasks.contains("bundle", ignoreCase = true)
+// Y1 fail-closed yalnız release ARTEFAKTI üreten görevlerde devreye girer.
+// lintRelease/testReleaseUnitTest/bundleDebug gibi görevler yanlışlıkla durmaz.
+val releaseArtifactRequested = gradle.startParameter.taskNames.any { rawTask ->
+    val task = rawTask.substringAfterLast(':')
+    task == "assemble" || task == "build" || task == "bundle" ||
+        task == "assembleRelease" || task == "bundleRelease" ||
+        task == "packageRelease" || task == "installRelease" ||
+        (task.startsWith("publish") && task.endsWith("ReleaseBundle"))
+}
 // RR-BUNDLE-FIX (AGP issue 402800800): AAB (bundle*) derlemelerinde splits KAPALI olmalı;
 // aksi halde buildReleasePreBundle "Multiple shrunk-resources files found" ile düşer.
 val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
 
-// RR-RELEASE-P0 — release imza iskeleti: repo kökündeki (gitignore'lu) `keystore.properties`
-// VARSA okunur ve `signingConfigs.release` oluşturulur; YOKSA/eksikse signingConfig
-// atanmaz ve release derleme (unsigned) kırılmaz. Keystore/parola asla repoya girmez.
+// RR-RELEASE-P0 / Y1 — release imza iskeleti: repo kökündeki (gitignore'lu)
+// `keystore.properties` VARSA okunur ve `signingConfigs.release` oluşturulur.
+// Release/bundle derlemesi istenip anahtar yoksa build FAIL-CLOSED olur; debug
+// anahtarıyla yayın imzalamak KESİNLİKLE yasaktır. Keystore/parola repoya girmez.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.isFile) {
@@ -40,8 +50,8 @@ android {
         minSdk = 26
         // Android 17 / API 37 hedefi. Edge-to-edge/inset uyumu mevcut.
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.0.2"
+        versionCode = 7
+        versionName = "1.0.3"
     }
 
     signingConfigs {
@@ -80,9 +90,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // keystore.properties varsa release signingConfig kullanılır; yoksa/eksikse debug imzasına düşer.
+            // Y1 fail-closed: release/bundle isteğinde keystore yoksa build HATA verir.
+            // Debug build'i etkilemez; debug anahtarıyla yayın imzası imkânsızdır.
             val releaseSigningConfig = signingConfigs.findByName("release")
-            signingConfig = releaseSigningConfig ?: signingConfigs.getByName("debug")
+            if (releaseSigningConfig != null) {
+                signingConfig = releaseSigningConfig
+            } else if (releaseArtifactRequested) {
+                throw GradleException(
+                    "Release signing is required: keystore.properties is missing or incomplete. " +
+                        "Refusing to sign a release with the Android debug key.",
+                )
+            }
         }
     }
 
@@ -113,6 +131,8 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.jvmArgs("-Drobolectric.conscryptMode=OFF", "-Drobolectric.useConscrypt=false", "-Duser.language=en", "-Duser.country=US", "-Dokhttp.platform=jdk9")
+            // WP-01: kaynak okuyan testler proje kökünü taşınabilir biçimde çözer.
+            it.systemProperty("ysiken.project.root", rootProject.projectDir.absolutePath)
             it.forkEvery = 40
         }
     }

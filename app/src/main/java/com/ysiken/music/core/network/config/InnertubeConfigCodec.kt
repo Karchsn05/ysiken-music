@@ -90,11 +90,21 @@ object InnertubeConfigCodec {
             if (!isShortText(client.clientIndex)) return "invalid_client_index: $key"
             if (!isShortText(client.userAgent)) return "invalid_user_agent: $key"
 
-            if (!isHttps(client.baseUrl) || !client.baseUrl.endsWith('/')) {
+            if (!com.ysiken.music.core.network.NetworkHostPolicy.isAllowedInnerTubeBaseUrl(client.baseUrl) ||
+                !client.baseUrl.endsWith('/')
+            ) {
                 return "invalid_base_url: $key"
             }
-            client.referer?.let { if (!isHttps(it)) return "invalid_referer: $key" }
-            client.origin?.let { if (!isHttps(it)) return "invalid_origin: $key" }
+            client.referer?.let {
+                if (!com.ysiken.music.core.network.NetworkHostPolicy.isAllowedGoogleUrl(it)) {
+                    return "invalid_referer: $key"
+                }
+            }
+            client.origin?.let {
+                if (!com.ysiken.music.core.network.NetworkHostPolicy.isAllowedGoogleUrl(it)) {
+                    return "invalid_origin: $key"
+                }
+            }
             client.apiFormatVersion?.let {
                 if (it !in ALLOWED_API_FORMAT_VERSIONS) return "invalid_api_format_version: $key"
             }

@@ -446,9 +446,10 @@ fun SettingsScreen(
                 },
             )
 
-            SectionHeader("Jam — Birlikte Dinleme")
-
-            JamSection(viewModel)
+            if (com.ysiken.music.data.jam.JamAvailability.enabled) {
+                SectionHeader("Jam — Birlikte Dinleme")
+                JamSection(viewModel)
+            }
 
             SectionHeader("Çevrimdışı Hazırlık & İndirmeler")
 
@@ -868,6 +869,8 @@ private fun ThemeSwatchCell(
  */
 @Composable
 private fun JamSection(viewModel: SettingsViewModel) {
+    // v1.0.3 güvenlik kill-switch: Jam protokolü v2 hazır olana kadar gizli.
+    if (!com.ysiken.music.data.jam.JamAvailability.enabled) return
     val jam by viewModel.jamState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 

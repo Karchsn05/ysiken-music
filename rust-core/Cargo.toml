@@ -9,8 +9,12 @@ description = "Native SIMD fuzzy search, off-heap zero-copy cache, Shazam finger
 name = "ysiken_core"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["jni"]
+jni = ["dep:jni"]
+
 [dependencies]
-jni = { version = "0.21.1", default-features = false }
+jni = { version = "0.21.1", default-features = false, optional = true }
 nucleo-matcher = "0.3.1"
 parking_lot = "0.12.3"
 byteorder = "1.5.0"
@@ -22,12 +26,3 @@ base64 = "0.22"
 # liblog yalnız Android'de bağlanır — host testlerinin (cargo test) derlenmesi için
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14.0"
-
-[profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-panic = "unwind"
-strip = true
-debug = false
-overflow-checks = false

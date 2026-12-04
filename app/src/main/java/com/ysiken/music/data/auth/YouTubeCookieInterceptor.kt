@@ -21,6 +21,10 @@ class YouTubeCookieInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        // Y2: çerez yalnız Google/YouTube host'larına eklenir.
+        if (!com.ysiken.music.core.network.NetworkHostPolicy.isSessionHost(request.url.host)) {
+            return chain.proceed(request)
+        }
         if (request.header("Cookie") != null || request.header("Authorization") != null) {
             return chain.proceed(request)
         }
@@ -30,7 +34,11 @@ class YouTubeCookieInterceptor(
             Log.d(TAG, "oturum yok: ${request.url.encodedPath}")
             return chain.proceed(request)
         }
-        val origin = request.header("X-Origin") ?: YouTubeCookie.ORIGIN
+        val requestedOrigin = request.header("X-Origin") ?: YouTubeCookie.ORIGIN
+        // Origin, hash'in üretildiği adrestir; allowlist dışındaysa varsayılana dön.
+        val origin = requestedOrigin.takeIf {
+            com.ysiken.music.core.network.NetworkHostPolicy.isAllowedGoogleUrl(it)
+        } ?: YouTubeCookie.ORIGIN
         val authorization = YouTubeCookie.authorization(session.cookie, origin = origin)
         if (authorization == null) {
             Log.w(TAG, "SAPISID yok: ${request.url.encodedPath}")

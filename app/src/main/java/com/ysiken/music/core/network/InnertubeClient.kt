@@ -193,6 +193,9 @@ class InnertubeClient @Inject constructor(
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .addInterceptor(OfflineGateInterceptor { connectivityPolicy?.isOfflineNow() == true })
+        // VK/ObjectCookie elle eklenen Cookie başlığı cross-host redirect'te
+        // taşınmasın; yalnız Google/YouTube/VK host'larında kalsın.
+        .addNetworkInterceptor(CookieHostGuardInterceptor(NetworkHostPolicy::isCookieHost))
         .build()
 
     val rawClient: OkHttpClient get() = http

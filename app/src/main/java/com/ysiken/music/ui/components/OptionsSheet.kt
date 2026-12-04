@@ -308,7 +308,9 @@ fun OptionsSheet(
                 } else {
                     OptionRow("Radyoyu Başlat") { onRadio() }
                     OptionRow("HD Ses Versiyonunu Bul") { onHiFiSearch() }
-                    OptionRow("Jam ile Paylaş") { onJamShare() }
+                    if (com.ysiken.music.data.jam.JamAvailability.enabled) {
+                        OptionRow("Jam ile Paylaş") { onJamShare() }
+                    }
                     OptionRow("Sıradaki Çal", leadingIcon = Icons.Filled.SkipNext) { onAction(SongOption.PlayNext) }
                     OptionRow("Sıraya Ekle", leadingIcon = Icons.AutoMirrored.Filled.QueueMusic) { onAction(SongOption.AddToQueue) }
                 }

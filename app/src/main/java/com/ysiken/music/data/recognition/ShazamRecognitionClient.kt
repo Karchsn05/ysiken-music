@@ -27,7 +27,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.random.Random
 
 internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
@@ -75,11 +74,8 @@ class ShazamRecognitionClient @Inject constructor(
             try {
                 val timestamp = System.currentTimeMillis() / 1000
                 val body = buildJsonObject {
-                    put("geolocation", buildJsonObject {
-                        put("altitude", Random.nextDouble() * 400 + 100)
-                        put("latitude", Random.nextDouble() * 180 - 90)
-                        put("longitude", Random.nextDouble() * 360 - 180)
-                    })
+                    // Y3: konum verisi gönderilmez. Shazam yalnız parmak izi,
+                    // örnek süresi ve saat dilimini alır.
                     put("signature", buildJsonObject {
                         put("samplems", sampleMs)
                         put("timestamp", timestamp)

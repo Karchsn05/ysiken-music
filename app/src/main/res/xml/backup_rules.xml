@@ -19,4 +19,8 @@
     <exclude domain="file" path="auth/" />
     <exclude domain="file" path="covers/" />
     <exclude domain="file" path="songs/" />
+    <!-- O2: WebView çerezleri (YouTube/VK oturumları) yedeğe ve cihaz
+         aktarımına girmez; Keystore koruması dışında kalmasın. -->
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="root" path="app_textures/" />
 </full-backup-content>

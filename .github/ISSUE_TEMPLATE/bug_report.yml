@@ -1,0 +1,35 @@
+name: Hata bildirimi
+description: Yeniden üretilebilir bir hata bildirin
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Sürüm
+      placeholder: "1.0.3 (versionCode 7)"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Cihaz / Android
+      placeholder: "Galaxy S23 Ultra / Android 17"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Yeniden üretim adımları
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Beklenen / gerçekleşen
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log / ekran görüntüsü
+      description: Hassas verileri (token, oda kodu, çerez) maskeleyin.

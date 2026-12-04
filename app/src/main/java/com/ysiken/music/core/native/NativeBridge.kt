@@ -556,10 +556,6 @@ object NativeBridge {
         inputSize: Int,
         outIndicesBuffer: ByteBuffer,
     ): Int
-    external fun nativeStoreUpsert(inputBuffer: ByteBuffer, inputSize: Int): Int
-    external fun nativeStoreCount(): Int
-    external fun nativeStoreClear()
-
     private external fun nativeGenerateShazamSignature(
         samplesBuffer: ByteBuffer,
         sampleCount: Int,

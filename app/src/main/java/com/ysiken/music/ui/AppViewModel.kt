@@ -650,6 +650,11 @@ class AppViewModel @Inject constructor(
 
     /** 3-nokta menüsü: şarkıyı jam oturumu üzerinden karşıya öner. */
     fun shareViaJam(song: Song) {
+        if (!com.ysiken.music.data.jam.JamAvailability.enabled) {
+            closeOptions()
+            _toast.value = "Jam bu sürümde devre dışı"
+            return
+        }
         // REV9 D3: şemalı (Hi-Fi) id → link üretme; jam host'u da BOŞUNA
         // başlatılmaz (kontrol host başlangıcından ÖNCE yapılır). closeOptions:
         // Snackbar modal sheet'in arkasında kalmasın (share() guard'ı ile aynı).

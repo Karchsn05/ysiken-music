@@ -1,7 +1,5 @@
 package com.ysiken.music.domain.model
 
-import com.ysiken.music.ui.hifi.HiFiSource
-
 /**
  * Hi-Fi audio track model representing tracks from Archive.org and VKontakte.
  */

@@ -159,14 +159,9 @@ fun VkLoginDialog(
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
-                            // JavaScript Köprüsü: window.location.hash içindeki token'ı anında yakalamak için
-                            val bridge = object {
-                                @JavascriptInterface
-                                fun receiveAuth(raw: String) {
-                                    parseAndDeliver(raw, onSuccess, onDismiss)
-                                }
-                            }
-                            addJavascriptInterface(bridge, "VkAuthBridge")
+                            // O3: JavaScript köprüsü KALDIRILDI. Token yalnız
+                            // doğrulanmış VK blank.html yönlendirmesinden okunur;
+                            // yüklenen her sayfaya Kotlin köprüsü açılmaz.
 
                             webViewClient = object : WebViewClient() {
                                 private fun checkRedirect(view: WebView?, targetUrl: String?): Boolean {
@@ -204,18 +199,14 @@ fun VkLoginDialog(
                                     isLoading = false
                                     if (checkRedirect(view, url)) return
 
-                                    // Sayfa yüklendiğinde yönlendirmeyi kaçırmamak için bridge enjekte et
+                                    // Fragman tarayıcıdan sunucuya gitmez; yönlendirme
+                                    // URL'inde görünmüyorsa location'dan oku ve doğrula.
                                     view?.evaluateJavascript(
-                                        """
-                                        (function() {
-                                            var h = window.location.hash || window.location.href;
-                                            if (h && h.indexOf('access_token=') !== -1 && window.VkAuthBridge) {
-                                                window.VkAuthBridge.receiveAuth(h);
-                                            }
-                                        })();
-                                        """.trimIndent(),
-                                        null,
-                                    )
+                                        "(function() { return (window.location.hash || '') + '|||' + (window.location.href || ''); })();",
+                                    ) { jsResult ->
+                                        val clean = jsResult?.trim('"', '\'') ?: ""
+                                        parseAndDeliver(clean, onSuccess, onDismiss)
+                                    }
                                 }
 
                                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -282,11 +273,14 @@ private fun isBlankRedirect(url: String): Boolean {
     // Eğer istek henüz giriş ekranı ise (authorize veya redirect_uri içeriyorsa) yönlendirme değildir
     if (url.contains("authorize") || url.contains("redirect_uri=")) return false
 
-    // Hedef blank.html yönlendirmesi hem vk.com hem de vk.ru alan adında gelebilir
-    return url.contains("/blank.html") ||
-            url.startsWith("https://oauth.vk.com/blank.html") ||
-            url.startsWith("https://oauth.vk.ru/blank.html") ||
-            url.contains("access_token=")
+    // O3: yalnız TAM eşleşen VK OAuth host'u + /blank.html kabul edilir.
+    // "access_token= içeren herhangi host" kuralı kaldırıldı.
+    val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase() ?: return false
+    val isVkHost = host == "oauth.vk.com" || host == "oauth.vk.ru"
+    val isBlankPath = uri.path.orEmpty() == "/blank.html"
+    return uri.scheme == "https" && isVkHost && isBlankPath &&
+        (url.contains("access_token=") || url.contains("error="))
 }
 
 /**
@@ -298,6 +292,16 @@ private fun parseAndDeliver(
     onDismiss: () -> Unit,
 ): Boolean {
     if (rawText.isBlank()) return false
+
+    // O3: yalnız gerçek VK blank.html URL'si işlenir. Alt-dizgi kontrolü
+    // yeterli değildir; href'i Uri olarak ayrıştırıp host+path'i doğrula.
+    val href = rawText.substringAfterLast("|||").trim().ifBlank { rawText.trim() }
+    val redirectUri = runCatching { android.net.Uri.parse(href) }.getOrNull() ?: return false
+    val redirectHost = redirectUri.host?.lowercase()
+    val isVkRedirect = redirectUri.scheme == "https" &&
+        (redirectHost == "oauth.vk.com" || redirectHost == "oauth.vk.ru") &&
+        redirectUri.path.orEmpty() == "/blank.html"
+    if (!isVkRedirect) return false
 
     if (rawText.contains("access_token=")) {
         val accessToken = rawText.substringAfter("access_token=").substringBefore("&").substringBefore("|||").trim()

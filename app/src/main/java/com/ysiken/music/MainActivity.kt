@@ -305,6 +305,14 @@ class MainActivity : ComponentActivity() {
     private fun handleJamIntent(intent: android.content.Intent?) {
         val data = intent?.data ?: return
         if (data.scheme != "ysiken" || data.host != "jam") return
+        if (!com.ysiken.music.data.jam.JamAvailability.enabled) {
+            android.widget.Toast.makeText(
+                this,
+                "Jam bu sürümde devre dışı",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         val joined = appViewModel.jamController.joinFromLink(data.toString())
         runOnUiThread {
             android.widget.Toast.makeText(

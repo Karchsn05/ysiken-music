@@ -6,6 +6,7 @@ import com.ysiken.music.data.auth.SecureYouTubeSessionStorage
 import com.ysiken.music.data.auth.YouTubeAccountApi
 import com.ysiken.music.data.auth.YouTubeAccountInfoSource
 import com.ysiken.music.data.auth.YouTubeAuthRepository
+import com.ysiken.music.core.network.CookieHostGuardInterceptor
 import com.ysiken.music.data.auth.YouTubeCookieInterceptor
 import com.ysiken.music.data.auth.YouTubeSessionProvider
 import com.ysiken.music.data.auth.YouTubeSessionStore
@@ -53,6 +54,7 @@ object YouTubeNetworkModule {
             .writeTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(OfflineGateInterceptor { connectivityPolicy.isOfflineNow() })
             .addInterceptor(YouTubeCookieInterceptor(sessionProvider))
+            .addNetworkInterceptor(CookieHostGuardInterceptor())
             .build()
 
     @Provides
@@ -66,6 +68,7 @@ object YouTubeNetworkModule {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(OfflineGateInterceptor { connectivityPolicy.isOfflineNow() })
+            .addNetworkInterceptor(CookieHostGuardInterceptor())
             .build()
 }
 

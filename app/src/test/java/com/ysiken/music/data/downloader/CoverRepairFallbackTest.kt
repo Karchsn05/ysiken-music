@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -492,7 +493,10 @@ class CoverRepairFallbackTest {
         assertTrue(fakeRepo.batchUpdateCalls.isEmpty())
 
         // After startupDelayMs + onlineDebounceMs, auto-repair runs once.
-        delay(300L)
+        // Duvarlar saati yerine koşul bekle: yüklü CI'da 300 ms yetmeyebilir.
+        withTimeout(5_000L) {
+            while (manager.repairedCount.value == 0) delay(20L)
+        }
         assertEquals(1, manager.repairedCount.value)
         assertEquals(1, fakeRepo.batchUpdateCalls.size)
 
@@ -516,7 +520,9 @@ class CoverRepairFallbackTest {
         onlineState.value = false
         delay(60L)
         onlineState.value = true
-        delay(120L)
+        withTimeout(5_000L) {
+            while (manager.repairedCount.value < 2) delay(20L)
+        }
         assertEquals(2, fakeRepo.batchUpdateCalls.size)
         assertEquals(2, manager.repairedCount.value)
     }

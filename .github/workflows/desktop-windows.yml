@@ -1,0 +1,188 @@
+name: Desktop Windows CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/config.toml"
+      - "rust-core/**"
+      - "desktop/**"
+      - ".github/workflows/desktop-windows.yml"
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/config.toml"
+      - "rust-core/**"
+      - "desktop/**"
+      - ".github/workflows/desktop-windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-verify:
+    name: Windows x64 (GNU UCRT) Build & Verify
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WinLibs MinGW-W64 UCRT and NASM
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install winlibs nasm --yes --no-progress
+
+          # Prepend WinLibs MinGW-W64 UCRT and NASM before preinstalled Strawberry/MSVCRT toolchains.
+          $candidateDirs = @(
+            "C:\Program Files\NASM",
+            "C:\tools\mingw64\bin",
+            "C:\ProgramData\chocolatey\lib\winlibs\tools\mingw64\bin"
+          )
+
+          $winlibsSearch = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\winlibs" -Filter "gcc.exe" -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($winlibsSearch) {
+            $candidateDirs = @($winlibsSearch.DirectoryName) + $candidateDirs
+          }
+
+          $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($dir in $candidateDirs) {
+            if ((Test-Path $dir) -and $seen.Add($dir)) {
+              Write-Host "Prepending to PATH: $dir"
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "$dir;$env:PATH"
+            }
+          }
+
+          gcc --version
+          nasm -v
+
+      - name: Install Rust toolchain (stable-x86_64-pc-windows-gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy, rustfmt
+
+      - name: Verify Cargo / Policy P2 toolchain alignment
+        run: |
+          $ErrorActionPreference = "Stop"
+          rustup show
+          rustc --version
+          cargo --version
+          # Policy P2 (.cargo/config.toml): linker = "gcc" + -C link-self-contained=no; never set global RUSTFLAGS.
+          if ($env:RUSTFLAGS) {
+            throw "Global RUSTFLAGS must not be set; target config in .cargo/config.toml must remain authoritative."
+          }
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Check formatting (strict on ysiken-platform, advisory on legacy crates)
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo fmt -p ysiken-platform -- --check
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo fmt failed for ysiken-platform"
+          }
+
+          $prevNativePref = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+            cargo fmt --all -- --check
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::warning::cargo fmt --all -- --check found pre-existing formatting differences in untouched crates (non-blocking)."
+              $global:LASTEXITCODE = 0
+            }
+          } finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+          }
+
+      - name: Run Clippy on desktop crates (-D warnings)
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo clippy -p ysiken-dsp -p ysiken-audio -p ysiken-store -p ysiken-platform -p ysiken-app --all-targets --no-deps -- -D warnings
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo clippy failed"
+          }
+
+      - name: Run headless workspace unit & integration tests
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --workspace --exclude ysiken-app
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo test failed"
+          }
+
+      - name: Build portable desktop binary (--profile dist)
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --profile dist -p ysiken-app
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --profile dist failed"
+          }
+
+      - name: Package portable Windows x64 artifacts and SHA-256 checksums
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cargoToml = Get-Content -Raw "desktop/crates/ysiken-app/Cargo.toml"
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $appVersion = $Matches[1]
+          } else {
+            throw "Could not parse version from desktop/crates/ysiken-app/Cargo.toml"
+          }
+
+          $distExe = "target/dist/ysiken-app.exe"
+          if (-not (Test-Path $distExe)) {
+            throw "Expected built binary not found at $distExe"
+          }
+
+          $outDir = "dist-artifacts"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $outDirFull = (Resolve-Path $outDir).Path
+
+          $exeName = "ysiken-music-$appVersion-windows-x64.exe"
+          $zipName = "ysiken-music-$appVersion-windows-x64.zip"
+          $exeOut = Join-Path $outDirFull $exeName
+          $zipOut = Join-Path $outDirFull $zipName
+
+          Copy-Item -Path $distExe -Destination $exeOut -Force
+          Compress-Archive -Path $distExe -DestinationPath $zipOut -CompressionLevel Optimal -Force
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $exeHash = (Get-FileHash -Path $exeOut -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          [System.IO.File]::WriteAllText((Join-Path $outDirFull "$exeName.sha256"), "$exeHash  $exeName`n", $utf8NoBom)
+          [System.IO.File]::WriteAllText((Join-Path $outDirFull "$zipName.sha256"), "$zipHash  $zipName`n", $utf8NoBom)
+
+          Get-ChildItem $outDir | Format-Table Name, Length
+
+      - name: Upload portable desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ysiken-music-windows-x64
+          path: dist-artifacts/*
+          if-no-files-found: error
+          retention-days: 30

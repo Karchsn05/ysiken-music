@@ -115,6 +115,7 @@ class JamInternetLink(
     }
 
     suspend fun connect() = withContext(Dispatchers.IO) {
+        if (!JamAvailability.enabled) return@withContext
         val (myGen, previousClient) = lifecycle.begin()
         runCatching { previousClient?.disconnect(500) }
         runCatching { previousClient?.close() }
@@ -226,6 +227,7 @@ class JamInternetLink(
     /** State yayını: retained — yeni abone son durumu anında alır.
      *  Yalnız nabız tikinde (1 sn döngü) kullanın — retry'sız, sessiz düşer. */
     fun publishState(packet: JamStatePacket, qos: Int = 0) {
+        if (!JamAvailability.enabled) return
         val mqtt = lifecycle.current() ?: return
         if (!mqtt.isConnected) return
         runCatching {
@@ -249,6 +251,7 @@ class JamInternetLink(
      */
     suspend fun publishStateImportant(packet: JamStatePacket, qos: Int = 1): Boolean =
         withContext(Dispatchers.IO) {
+            if (!JamAvailability.enabled) return@withContext false
             val json = JamPackets.encodeState(packet)
             retryJamPublish(
                 attempt = { _ ->
@@ -281,6 +284,7 @@ class JamInternetLink(
      * tetiklemez); çökme anını bağlantı seçeneklerindeki LWT karşılar.
      */
     fun publishHostLost() {
+        if (!JamAvailability.enabled) return
         val mqtt = lifecycle.current() ?: return
         if (!isHost) return
         if (!mqtt.isConnected) return
@@ -302,6 +306,7 @@ class JamInternetLink(
     }
 
     suspend fun publishCommand(cmd: JamCommand): Boolean = withContext(Dispatchers.IO) {
+        if (!JamAvailability.enabled) return@withContext false
         val json = JamPackets.encodeCommand(cmd)
         retryJamPublish(
             attempt = { attempt ->

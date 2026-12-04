@@ -32,3 +32,10 @@
 # Jam MQTT Sync
 -keep class org.eclipse.paho.client.mqttv3.** { *; }
 -dontwarn org.eclipse.paho.client.mqttv3.**
+
+# O6: release'te hassas debug/info log'larını tamamen sök.
+-assumenosideeffects class android.util.Log {
+    public static *** v(...);
+    public static *** d(...);
+    public static *** i(...);
+}

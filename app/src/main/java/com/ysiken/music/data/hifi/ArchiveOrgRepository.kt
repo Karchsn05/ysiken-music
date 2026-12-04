@@ -1,6 +1,8 @@
 package com.ysiken.music.data.hifi
 
 import com.ysiken.music.core.network.InnertubeClient
+import com.ysiken.music.domain.model.AudioFormatFilter
+import com.ysiken.music.domain.model.HiFiSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
@@ -27,14 +29,14 @@ class ArchiveOrgRepository @Inject constructor(
     /** Full-text search over audio items, filtered by format. */
     suspend fun search(
         query: String,
-        format: com.ysiken.music.ui.hifi.AudioFormatFilter = com.ysiken.music.ui.hifi.AudioFormatFilter.ALL,
+        format: AudioFormatFilter = AudioFormatFilter.ALL,
         rows: Int = 25,
     ): List<ArchiveItem> {
         val formatQuery = when (format) {
-            com.ysiken.music.ui.hifi.AudioFormatFilter.FLAC -> "format:Flac"
-            com.ysiken.music.ui.hifi.AudioFormatFilter.MP3_320 -> "(format:\"VBR MP3\" OR format:MP3)"
-            com.ysiken.music.ui.hifi.AudioFormatFilter.WAV -> "format:WAV"
-            com.ysiken.music.ui.hifi.AudioFormatFilter.ALL -> "(format:Flac OR format:MP3 OR format:WAV)"
+            AudioFormatFilter.FLAC -> "format:Flac"
+            AudioFormatFilter.MP3_320 -> "(format:\"VBR MP3\" OR format:MP3)"
+            AudioFormatFilter.WAV -> "format:WAV"
+            AudioFormatFilter.ALL -> "(format:Flac OR format:MP3 OR format:WAV)"
         }
         val q = java.net.URLEncoder.encode("$query AND mediatype:audio AND $formatQuery", "UTF-8")
         val url = "https://archive.org/advancedsearch.php" +
@@ -58,7 +60,7 @@ class ArchiveOrgRepository @Inject constructor(
     /** Audio tracks inside an item, filtered by format filter and sorted by track number. */
     suspend fun tracks(
         identifier: String,
-        filter: com.ysiken.music.ui.hifi.AudioFormatFilter = com.ysiken.music.ui.hifi.AudioFormatFilter.ALL,
+        filter: AudioFormatFilter = AudioFormatFilter.ALL,
     ): List<com.ysiken.music.domain.model.HiFiTrack> {
         val body = client.getBody("https://archive.org/metadata/$identifier", mapOf("User-Agent" to "YsikenMusic/1.0"))
         val root = json.parseToJsonElement(body).jsonObject
@@ -71,10 +73,10 @@ class ArchiveOrgRepository @Inject constructor(
             val isWav = formatStr.contains("WAV", ignoreCase = true)
 
             val matchesFilter = when (filter) {
-                com.ysiken.music.ui.hifi.AudioFormatFilter.FLAC -> isFlac
-                com.ysiken.music.ui.hifi.AudioFormatFilter.MP3_320 -> isMp3
-                com.ysiken.music.ui.hifi.AudioFormatFilter.WAV -> isWav
-                com.ysiken.music.ui.hifi.AudioFormatFilter.ALL -> isFlac || isMp3 || isWav
+                AudioFormatFilter.FLAC -> isFlac
+                AudioFormatFilter.MP3_320 -> isMp3
+                AudioFormatFilter.WAV -> isWav
+                AudioFormatFilter.ALL -> isFlac || isMp3 || isWav
             }
             if (!matchesFilter) return@mapNotNull null
 
@@ -96,7 +98,7 @@ class ArchiveOrgRepository @Inject constructor(
                 format = ext,
                 qualityLabel = qualityLabel,
                 downloadUrl = "https://archive.org/download/$safeId/$safePath",
-                source = com.ysiken.music.ui.hifi.HiFiSource.ARCHIVE,
+                source = HiFiSource.ARCHIVE,
                 sourceDetails = "Archive.org ($qualityLabel)",
             )
         }

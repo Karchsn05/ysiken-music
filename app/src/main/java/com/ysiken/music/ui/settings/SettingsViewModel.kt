@@ -310,7 +310,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun startDownload(downloadUrl: String, fileName: String): Long {
-        return updateRepository.startDownload(downloadUrl, fileName)
+        val digest = (_updateUiState.value as? UpdateUiState.Available)?.updateInfo?.assetDigest
+        return updateRepository.startDownload(downloadUrl, fileName, digest)
     }
 }
 

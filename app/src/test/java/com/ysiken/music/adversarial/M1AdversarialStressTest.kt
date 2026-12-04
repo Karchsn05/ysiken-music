@@ -411,7 +411,7 @@ class M1AdversarialStressTest {
     @Test
     fun cookieScoping_staticAnalysis_zeroRemoveAllCookiesInAppSources() {
         // Inspect all Kotlin source files in app/src/main to guarantee zero calls to removeAllCookies
-        val appMainSrc = File("c:/ysiken/app/src/main")
+        val appMainSrc = com.ysiken.music.testutil.ProjectPaths.appFile("src/main")
         assertTrue("app/src/main directory must exist", appMainSrc.exists())
 
         val violatingFiles = mutableListOf<String>()

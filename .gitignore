@@ -19,8 +19,8 @@ google-services.json
 .env
 
 # Rust Native Core
+/target/
 rust-core/target/
-rust-core/.cargo/
 
 # OS / Temporary files
 *.bak

@@ -174,8 +174,10 @@ class JamController @Inject constructor(
             _songSuggestion.value = song
         }
 
-        // Host kitaplık verilerini dinle ve önbelleğe al
+        // Host kitaplık verilerini dinle ve önbelleğe al.
+        // v1.0.3: Jam kapalıyken bu akışlar HİÇ dinlenmez (boşuna sorgu/pil yok).
         scope.launch(Dispatchers.IO) {
+            if (!JamAvailability.enabled) return@launch
             libraryRepository.recentlyPlayed(30).collect { list ->
                 cachedRecentSongs = list.map { e ->
                     JamSongItem(
@@ -193,6 +195,7 @@ class JamController @Inject constructor(
             }
         }
         scope.launch(Dispatchers.IO) {
+            if (!JamAvailability.enabled) return@launch
             libraryRepository.likedSongs().collect { list ->
                 cachedLikedSongs = list.map { e ->
                     JamSongItem(
@@ -210,6 +213,7 @@ class JamController @Inject constructor(
             }
         }
         scope.launch(Dispatchers.IO) {
+            if (!JamAvailability.enabled) return@launch
             libraryRepository.playlists().collect { list ->
                 cachedPlaylists = list.map { p ->
                     val songs = runCatching { libraryRepository.playlistSongs(p.id).first() }.getOrDefault(emptyList())
@@ -238,6 +242,7 @@ class JamController @Inject constructor(
 
         // Host tarafı: oynatma akışlarını anlık görüntüde tut (main thread)
         scope.launch {
+            if (!JamAvailability.enabled) return@launch
             playerConnection.nowPlaying.collect { _ ->
                 if (_state.value.role != Role.HOST || transferring) return@collect
                 refreshSnapshot()
@@ -246,6 +251,7 @@ class JamController @Inject constructor(
         }
         // isPlaying değiştiğinde anında yayınla (önemli geçiş — retry'lı)
         scope.launch {
+            if (!JamAvailability.enabled) return@launch
             playerConnection.isPlaying.collect { _ ->
                 if (_state.value.role != Role.HOST || transferring) return@collect
                 refreshSnapshot()
@@ -363,6 +369,10 @@ class JamController @Inject constructor(
      * Broker yalnız kontrol ve komut mesajlarını taşır.
      */
     fun startHostingInternet() {
+        if (!JamAvailability.enabled) {
+            _state.value = JamUiState(status = "Jam bu sürümde devre dışı")
+            return
+        }
         JamGate.guestLock = false
         stop()
         val code = JamCodeGenerator.generate()
@@ -374,6 +384,7 @@ class JamController @Inject constructor(
     }
 
     private fun becomeInternetHost(room: String) {
+        if (!JamAvailability.enabled) return
         cleanUpJamGateHooks()
         JamGate.guestLock = false
         JamGate.isHost = true
@@ -427,7 +438,7 @@ class JamController @Inject constructor(
         val cleanRoom = room.trim().uppercase()
         internetLink = link
         val invite = cleanRoom
-        android.util.Log.i("Jam", "Jam kodu üretildi: $cleanRoom")
+        // O6: oda kodu/log'da oturum sırrı yazılmaz.
         _state.value = JamUiState(
             role = Role.HOST,
             transport = Transport.INTERNET,
@@ -460,6 +471,7 @@ class JamController @Inject constructor(
 
     /** İnternet davet linkiyle misafir katılımı: ysiken://jam?room=<kod> */
     private fun joinInternet(room: String) {
+        if (!JamAvailability.enabled) return
         cleanUpJamGateHooks()
         JamGate.guestLock = true
         stop()
@@ -566,6 +578,7 @@ class JamController @Inject constructor(
      * oda kodunu ayıklayıp joinInternet(room) çağırır.
      */
     fun joinFromCodeOrLink(input: String): Boolean {
+        if (!JamAvailability.enabled) return false
         val trimmed = input.trim()
         if (trimmed.isBlank()) return false
 
@@ -605,6 +618,7 @@ class JamController @Inject constructor(
 
     /** Misafir istek metodları: Host'a komut gönderir (token doğrulamalı). */
     fun requestPlay(song: Song, requesterName: String? = null) {
+        if (!JamAvailability.enabled) return
         val myName = requesterName?.ifBlank { null }
             ?: settingsRepository.settings.value.jamDisplayName.ifBlank { Build.MODEL }
         val cmd = JamCommand(
@@ -622,6 +636,7 @@ class JamController @Inject constructor(
     }
 
     fun requestTakeover(requesterName: String? = null) {
+        if (!JamAvailability.enabled) return
         val myName = requesterName?.ifBlank { null }
             ?: settingsRepository.settings.value.jamDisplayName.ifBlank { Build.MODEL }
         val cmd = JamCommand(
@@ -634,6 +649,7 @@ class JamController @Inject constructor(
     }
 
     fun addToHostQueue(song: Song) {
+        if (!JamAvailability.enabled) return
         val myName = settingsRepository.settings.value.jamDisplayName.ifBlank { Build.MODEL }
         val cmd = JamCommand(
             token = guestToken.ifBlank { token },
@@ -759,6 +775,7 @@ class JamController @Inject constructor(
      * yeni abone anında alır.
      */
     fun transferHost(targetGuestName: String? = null, targetClientId: String? = null) {
+        if (!JamAvailability.enabled) return
         // MİSAFİRSİZ DEVRET GUARD'I (Görev A2, 2026-10-06 — kullanıcı: "kendim
         // bir jam başlatıyorum, kimseyi çağırmadan devrediyorum, ve ben bir
         // hiçliğin guesti oluyorum"): odada bağlı misafir yokken devir
