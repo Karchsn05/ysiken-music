@@ -296,7 +296,8 @@ class HiFiViewModel @Inject constructor(
                     withVkToken(awaitToken = settingsRepository::awaitVkToken) { token ->
                         vkRepository.resolveStreamUrl(reloadId, token)
                     }
-                }.getOrNull()
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it } // WP-09 S1: iptal optimistik geri-alma dalına düşmez
+                    .getOrNull()
                 val realUrl = when (outcome) {
                     is VkTokenOutcome.Success -> outcome.value
                     // TokenMissing (veya resolve hatası): istek atılmadı / başarısız.

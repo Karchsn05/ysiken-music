@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- O1: indirme uygulamaya özel external-files/Download altında tutulur.
-         Ortak (public) Downloads artık paylaşılmaz. -->
-    <external-files-path name="updates" path="Download/" />
+    <!-- WP-01/WP-02: indirme uygulamaya özel internal filesDir/updates/ altında tutulur. -->
+    <files-path name="updates" path="updates/" />
 </paths>

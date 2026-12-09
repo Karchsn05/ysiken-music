@@ -161,7 +161,12 @@ class PlaybackHistoryCursor(
     }
 
     private fun trimToCapacity() {
-        while (history.size > capacity) history.removeAt(0)
+        var removedCount = 0
+        while (history.size > capacity) {
+            history.removeAt(0)
+            removedCount++
+        }
+        cursor = (cursor - removedCount).coerceAtLeast(0)
         if (cursor >= history.size) cursor = history.size - 1
     }
 }

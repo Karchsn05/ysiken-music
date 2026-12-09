@@ -5,13 +5,19 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Jam protokolü (LAN, HTTP-üstü minimal JSON):
- *  - GET  /state    → [JamStatePacket] (host anlık oynatma durumu)
- *  - POST /command  → [JamCommand] (misafirden host'a istek; token doğrulanır)
- *  - GET  /bye      → misafir ayrıldı
+ * Jam v1 paketleri — DURUM: MQTT v1 üretimde KAPALI/devre dışıdır
+ * ([JamAvailability.enabled] varsayılanı `false`; v1.0.3 güvenlik
+ * kill-switch'i). v2 protokolü (HKDF + AEAD + Ed25519 host imzası) hazır
+ * olmadan v1 yeniden açılmaz; bu dosyadaki paket şemaları ve senkron
+ * matematiği v2'ye taşınmak üzere saklanır, davranış kodu değiştirmez.
  *
+ * Gerçek taşıma katmanı LAN/HTTP değildir: paketler
+ * [JamInternetLink] üzerinden MQTT ile taşınır — host anlık durumu
+ * ([JamStatePacket]) retained `state` topic'ine, misafir istekleri
+ * ([JamCommand]; token doğrulanır) `cmd` topic'ine (QoS 1) gider.
  * Kimlik doğrulama: host başlarken rastgele token üretir; davet linkinde
- * taşınır (ysiken://jam?h=ip&p=port&t=token), misafir her komutta gönderir.
+ * taşınır, misafir her komutta gönderir. Bayrak kapalıyken link hiç
+ * kurulmaz ve yayın yapılmaz.
  */
 
 @Serializable

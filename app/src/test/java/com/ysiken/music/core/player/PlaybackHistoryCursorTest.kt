@@ -2,7 +2,9 @@ package com.ysiken.music.core.player
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 /**
  * B5 — PlaybackHistoryCursor sinir testleri (SAFE; Android import YOK).
@@ -271,5 +273,156 @@ class PlaybackHistoryCursorTest {
         c.onForward("")
         assertEquals("A", c.currentMediaId)
         assertEquals("B", c.forwardTarget())
+    }
+
+    // --- trimToCapacity cursor düzeltmesi (reflection ile doğrudan) ---
+
+    private fun historyOf(c: PlaybackHistoryCursor): MutableList<String> {
+        val field = PlaybackHistoryCursor::class.java.getDeclaredField("history").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        return field.get(c) as MutableList<String>
+    }
+
+    private fun cursorOf(c: PlaybackHistoryCursor): Int {
+        val field = PlaybackHistoryCursor::class.java.getDeclaredField("cursor").apply {
+            isAccessible = true
+        }
+        return field.getInt(c)
+    }
+
+    private fun setCursor(c: PlaybackHistoryCursor, value: Int) {
+        val field = PlaybackHistoryCursor::class.java.getDeclaredField("cursor").apply {
+            isAccessible = true
+        }
+        field.setInt(c, value)
+    }
+
+    private fun invokeTrim(c: PlaybackHistoryCursor) {
+        val method = PlaybackHistoryCursor::class.java
+            .getDeclaredMethod("trimToCapacity")
+            .apply { isAccessible = true }
+        method.invoke(c)
+    }
+
+    @Test
+    fun `trim 101 eleman ve cursor 50 icin cursoru 49a ceker`() {
+        val c = cursor(capacity = 100)
+        historyOf(c).addAll((0 until 101).map { "id_$it" })
+        setCursor(c, 50)
+
+        invokeTrim(c)
+
+        assertEquals(100, historyOf(c).size)
+        assertEquals(49, cursorOf(c))
+        // Kaydırma sonrası cursor hâlâ aynı parçayı (id_50) göstermeli.
+        assertEquals("id_50", historyOf(c)[cursorOf(c)])
+    }
+
+    @Test
+    fun `trim cursor 0 sinirinda 0da kelepcelenir`() {
+        val c = cursor(capacity = 100)
+        historyOf(c).addAll((0 until 101).map { "id_$it" })
+        setCursor(c, 0)
+
+        invokeTrim(c)
+
+        assertEquals(100, historyOf(c).size)
+        assertEquals(0, cursorOf(c))
+        assertEquals("id_1", historyOf(c)[0])
+    }
+
+    @Test
+    fun `trim cursor kirpilan araligin altinda ise 0a kelepcelenir`() {
+        val c = cursor(capacity = 100)
+        historyOf(c).addAll((0 until 105).map { "id_$it" })
+        setCursor(c, 2)
+
+        invokeTrim(c)
+
+        assertEquals(100, historyOf(c).size)
+        assertEquals(0, cursorOf(c))
+        assertEquals("id_5", historyOf(c)[0])
+    }
+
+    @Test
+    fun `trim mevcut ust sinir duzeltmesini korur`() {
+        val c = cursor(capacity = 100)
+        historyOf(c).addAll((0 until 101).map { "id_$it" })
+        setCursor(c, 150)
+
+        invokeTrim(c)
+
+        assertEquals(100, historyOf(c).size)
+        assertEquals(historyOf(c).lastIndex, cursorOf(c))
+    }
+
+    @Test
+    fun `onBackward bilinmeyen hedefi basa eklerken trim yapmaz`() {
+        val c = cursor(capacity = 1)
+        c.onPlaybackStarted("A")
+        c.onPlaybackStarted("B") // history [B]
+
+        c.onBackward("X") // bilinmeyen hedef tabana eklenir, trim YOK
+
+        assertEquals(listOf("X", "B"), historyOf(c))
+        assertEquals(0, cursorOf(c))
+        assertEquals("X", c.currentMediaId)
+        assertEquals("B", c.forwardTarget())
+    }
+
+    @Test
+    fun `property rastgele push backward forward sonrasi cursor tutarli kalir`() {
+        val pool = (0 until 8).map { "track_$it" }
+        for (capacity in 1..20) {
+            val rnd = Random(1234 + capacity)
+            val c = PlaybackHistoryCursor(capacity = capacity)
+            repeat(200) { step ->
+                val historyBefore = historyOf(c).toList()
+                when (rnd.nextInt(3)) {
+                    0 -> c.onPlaybackStarted(pool[rnd.nextInt(pool.size)])
+                    1 -> {
+                        val target = c.previousTarget()
+                            ?: historyBefore.firstOrNull()
+                            ?: pool[rnd.nextInt(pool.size)]
+                        c.onBackward(target)
+                    }
+                    else -> {
+                        val target = if (historyBefore.isEmpty()) {
+                            pool[rnd.nextInt(pool.size)]
+                        } else {
+                            historyBefore[rnd.nextInt(historyBefore.size)]
+                        }
+                        c.onForward(target)
+                    }
+                }
+
+                val history = historyOf(c)
+                val cursorIndex = cursorOf(c)
+                val label = "capacity=$capacity step=$step"
+                assertTrue("$label: history kapasiteyi asmali degil", history.size <= capacity)
+                if (history.isEmpty()) {
+                    assertEquals("$label: bos historyde cursor -1 olmali", -1, cursorIndex)
+                    assertNull("$label: bos historyde current null olmali", c.currentMediaId)
+                } else {
+                    assertTrue(
+                        "$label: cursor sinir disinda: $cursorIndex / ${history.size}",
+                        cursorIndex in history.indices,
+                    )
+                    assertEquals(
+                        "$label: history[cursor] current olmali",
+                        history[cursorIndex],
+                        c.currentMediaId,
+                    )
+                    val expectedPrevious = if (cursorIndex <= 0) {
+                        null
+                    } else {
+                        history[cursorIndex - 1].takeIf { it != c.currentMediaId }
+                    }
+                    assertEquals("$label: previousTarget tutarli olmali", expectedPrevious, c.previousTarget())
+                }
+            }
+        }
     }
 }

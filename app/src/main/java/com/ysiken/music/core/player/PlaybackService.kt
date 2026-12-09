@@ -10,44 +10,42 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.util.Size
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.core.content.ContextCompat
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import com.ysiken.music.MainActivity
 import com.ysiken.music.R
 import com.ysiken.music.core.network.NetworkMonitor
-import com.ysiken.music.data.repository.LibraryRepositoryImpl
+import com.ysiken.music.core.player.auto.AutoBrowseTree
+import com.ysiken.music.core.player.auto.categoryMediaItem
+import com.ysiken.music.core.player.auto.songToAutoMediaItem
+import com.ysiken.music.domain.repository.LibraryRepository
 import com.ysiken.music.data.settings.SettingsRepository
 import com.ysiken.music.domain.repository.MusicRepository
 import com.ysiken.music.data.local.DeviceAudioMediaId
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,9 +61,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.IOException
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 import javax.inject.Inject
 
 internal fun isMeaningfulPlayback(playedMs: Long, durationMs: Long): Boolean {
@@ -127,69 +122,6 @@ internal fun restoredStartIndex(persistedIndex: Int, trackCount: Int): Int {
 }
 
 /**
- * P2 (perf-audit) — persist penceresinin değişmez anlık görüntüsü: pencere
- * öğeleri + sıralı videoId'ler. [PlaybackWindowCache] tarafından timeline
- * başına bir kez üretilir.
- */
-internal data class PlaybackWindowSnapshot<T>(
-    val items: List<T>,
-    val mediaIds: List<String>,
-)
-
-/**
- * P2 (perf-audit) — [PlaybackService.persistSnapshot] her 10 sn'de ve her şarkı
- * geçişinde pencereyi `player.getMediaItemAt(i)` ile baştan okuyordu; değişen
- * kuyrukta aynı öğeler imza için ve persist listesi için İKİ kez okunuyordu.
- *
- * ExoPlayer her playlist değişiminde (ekleme/silme/taşıma/setMediaItems) yeni
- * bir [androidx.media3.common.Timeline] nesnesi üretir; nesne KİMLİĞİ (===)
- * O(1) bir "kuyruk sürümü" anahtarıdır. Anahtar + pencere sınırları değişmedikçe
- * öğeler ve videoId'ler önbellekten döner. Davranış aynıdır: imza yine tüm
- * pencere kimliklerini ve kaynak atamalarını kapsar.
- *
- * [T] üretimde `MediaItem`, testte saf `String`'dir; Android bağımlılığı yoktur.
- */
-internal class PlaybackWindowCache<T> {
-    private var hasEntry = false
-    private var timelineIdentity: Any? = null
-    private var itemCount = -1
-    private var from = -1
-    private var to = -1
-    private var snapshot = PlaybackWindowSnapshot<T>(emptyList(), emptyList())
-
-    fun snapshotFor(
-        timelineIdentity: Any?,
-        itemCount: Int,
-        from: Int,
-        to: Int,
-        idOf: (T) -> String,
-        readItem: (Int) -> T,
-    ): PlaybackWindowSnapshot<T> {
-        if (hasEntry && this.timelineIdentity === timelineIdentity &&
-            this.itemCount == itemCount && this.from == from && this.to == to
-        ) {
-            return snapshot
-        }
-        val items = ArrayList<T>(to - from)
-        for (index in from until to) {
-            items.add(readItem(index))
-        }
-        val mediaIds = ArrayList<String>(items.size)
-        for (item in items) {
-            mediaIds.add(idOf(item))
-        }
-        val fresh = PlaybackWindowSnapshot(items = items, mediaIds = mediaIds)
-        snapshot = fresh
-        this.timelineIdentity = timelineIdentity
-        this.itemCount = itemCount
-        this.from = from
-        this.to = to
-        hasEntry = true
-        return fresh
-    }
-}
-
-/**
  * P2 — kuyruk penceresinin ucuz kimliği (saf; unit test kontratı —
  * PlaybackWindowCacheTest). JSON/serialize olmadan karşılaştırma sağlar.
  * Formül eski özel metotla birebir aynıdır: mediaItemCount + from + her parça
@@ -248,10 +180,10 @@ private const val EXTRA_PLAYBACK_SOURCE = "com.ysiken.music.playback.SOURCE"
  */
 @OptIn(UnstableApi::class)
 @AndroidEntryPoint
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     @Inject lateinit var musicRepository: MusicRepository
-    @Inject lateinit var libraryRepository: LibraryRepositoryImpl
+    @Inject lateinit var libraryRepository: LibraryRepository
     @Inject lateinit var settingsRepository: SettingsRepository
     @Inject lateinit var dataSourceFactory: PlayerDataSourceFactory
     @Inject lateinit var playbackPersistence: com.ysiken.music.data.player.PlaybackPersistence
@@ -279,7 +211,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibraryService.MediaLibrarySession? = null
     private var bitmapLoader: DownsampledBitmapLoader? = null
     private var player: ExoPlayer? = null
     private val radioMutex = Mutex()
@@ -474,12 +406,11 @@ class PlaybackService : MediaSessionService() {
 
         val loader = DownsampledBitmapLoader(this)
         bitmapLoader = loader
-        mediaSession = MediaSession.Builder(this, loudnessAwarePlayer)
+        mediaSession = MediaLibraryService.MediaLibrarySession.Builder(this, loudnessAwarePlayer, sessionCallback)
             .setSessionActivity(sessionActivity)
             .setBitmapLoader(loader)
             .setMediaButtonPreferences(initialButtons)
             .setCustomLayout(initialButtons)
-            .setCallback(sessionCallback)
             .build()
 
         // R3: Restore persisted session in paused state (prepare() only, NEVER play())
@@ -615,10 +546,10 @@ class PlaybackService : MediaSessionService() {
     }
 
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibraryService.MediaLibrarySession? =
         mediaSession
 
-    private val sessionCallback = object : MediaSession.Callback {
+    private val sessionCallback = object : MediaLibraryService.MediaLibrarySession.Callback {
         // Özel komutlar (CLOSE/TOGGLE_LIKE) oturumda BEYAN edilmeden controller
         // çağrılamaz — media3 aksi halde "Controller isn't allowed" ile reddeder.
         override fun onConnect(
@@ -665,7 +596,28 @@ class PlaybackService : MediaSessionService() {
             sessionClearedByUser = false
             lastRestoredSnapshotSignature = null
             restoreJob?.cancel()
-            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            // Uygulama içi akış: URI'li öğeler eski davranışla aynen geçer.
+            if (mediaItems.all { it.localConfiguration?.uri != null }) {
+                return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            }
+            // Android Auto / medya tarayıcısı: mediaId=videoId taşıyan, URI'siz
+            // öğeler gelir. Player hattı (PlayerDataSourceFactory) URI host'undan
+            // videoId okur; öğeleri mevcut buildMediaItem yolundan URI'li forma
+            // çevir. Browsable kategori öğeleri de burada çocuklarına açılır.
+            return serviceScope.future(Dispatchers.IO) {
+                try {
+                    val enriched = enrichAutoMediaItems(mediaItems, startIndex)
+                    MediaSession.MediaItemsWithStartPosition(
+                        enriched.items,
+                        enriched.startIndex,
+                        startPositionMs,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs)
+                }
+            }
         }
 
         override fun onAddMediaItems(
@@ -676,7 +628,21 @@ class PlaybackService : MediaSessionService() {
             notifyUserQueueCommand()
             sessionClearedByUser = false
             restoreJob?.cancel()
-            return super.onAddMediaItems(mediaSession, controller, mediaItems)
+            // Uygulama içi akış: URI'li öğeler eski davranışla aynen geçer.
+            if (mediaItems.all { it.localConfiguration?.uri != null }) {
+                return super.onAddMediaItems(mediaSession, controller, mediaItems)
+            }
+            // Android Auto kökenli URI'siz öğeler: mevcut buildMediaItem
+            // hattından URI'li forma çevir (bkz. onSetMediaItems notu).
+            return serviceScope.future(Dispatchers.IO) {
+                try {
+                    enrichAutoMediaItems(mediaItems, 0).items.toMutableList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    mediaItems
+                }
+            }
         }
 
         override fun onCustomCommand(
@@ -801,6 +767,190 @@ class PlaybackService : MediaSessionService() {
             result ?: MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
         }
     }
+
+    // --- Android Auto / medya tarayıcısı kütüphane ağacı ---
+    // ROOT altında 4 kategori; kategori ve playlist:<id> çocukları
+    // LibraryRepository akışlarından ilk değerle okunur (ek ağ çağrısı yok).
+
+    override fun onGetLibraryRoot(
+        session: MediaLibraryService.MediaLibrarySession,
+        controller: MediaSession.ControllerInfo,
+        params: MediaLibraryService.LibraryParams?,
+    ): ListenableFuture<LibraryResult<MediaItem>> {
+        return com.google.common.util.concurrent.Futures.immediateFuture(
+            LibraryResult.ofItem(
+                categoryMediaItem(AutoBrowseTree.ROOT_ID, "Ysiken Music"),
+                params,
+            ),
+        )
+    }
+
+    override fun onGetChildren(
+        session: MediaLibraryService.MediaLibrarySession,
+        controller: MediaSession.ControllerInfo,
+        parentId: String,
+        page: Int,
+        pageSize: Int,
+        params: MediaLibraryService.LibraryParams?,
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+        return serviceScope.future(Dispatchers.IO) {
+            try {
+                LibraryResult.ofItemList(
+                    pageSlice(libraryChildrenOf(parentId), page, pageSize),
+                    params,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LibraryResult.ofError<ImmutableList<MediaItem>>(SessionError.ERROR_IO, params)
+            }
+        }
+    }
+
+    override fun onGetItem(
+        session: MediaLibraryService.MediaLibrarySession,
+        controller: MediaSession.ControllerInfo,
+        mediaId: String,
+    ): ListenableFuture<LibraryResult<MediaItem>> {
+        return serviceScope.future(Dispatchers.IO) {
+            try {
+                val item = libraryItemOf(mediaId)
+                if (item != null) {
+                    LibraryResult.ofItem(
+                        item,
+                        MediaLibraryService.LibraryParams.Builder().build(),
+                    )
+                } else {
+                    LibraryResult.ofError<MediaItem>(SessionError.ERROR_BAD_VALUE)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LibraryResult.ofError<MediaItem>(SessionError.ERROR_IO)
+            }
+        }
+    }
+    }
+
+    /**
+     * Auto browse ağacı: parentId'ye göre çocuk liste (sayfalamasız tam liste).
+     * Bilinmeyen parent için boş liste döner; tarayıcılar bunu boş klasör sayar.
+     */
+    private suspend fun libraryChildrenOf(parentId: String): List<MediaItem> {
+        return when (parentId) {
+            AutoBrowseTree.ROOT_ID -> listOf(
+                categoryMediaItem(AutoBrowseTree.FAVORITES_ID, "Beğenilenler"),
+                categoryMediaItem(AutoBrowseTree.DOWNLOADS_ID, "İndirilenler"),
+                categoryMediaItem(AutoBrowseTree.PLAYLISTS_ID, "Çalma listeleri"),
+                categoryMediaItem(AutoBrowseTree.HISTORY_ID, "Geçmiş"),
+            )
+            AutoBrowseTree.FAVORITES_ID ->
+                libraryRepository.likedSongs().first().map { songToAutoMediaItem(it) }
+            AutoBrowseTree.DOWNLOADS_ID ->
+                libraryRepository.downloadedSongs().first().map { songToAutoMediaItem(it) }
+            AutoBrowseTree.PLAYLISTS_ID ->
+                libraryRepository.playlists().first().map { playlist ->
+                    categoryMediaItem(AutoBrowseTree.playlistMediaId(playlist.id), playlist.name)
+                }
+            AutoBrowseTree.HISTORY_ID ->
+                libraryRepository.recentlyPlayed(50).first().map { songToAutoMediaItem(it) }
+            else -> {
+                val playlistId = AutoBrowseTree.playlistIdOf(parentId)
+                if (playlistId != null) {
+                    libraryRepository.playlistSongs(playlistId).first()
+                        .map { songToAutoMediaItem(it) }
+                } else {
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    /** Tekil öğe çözümü (onGetItem): kategori, playlist veya videoId'li şarkı; yoksa null. */
+    private suspend fun libraryItemOf(mediaId: String): MediaItem? {
+        return when (mediaId) {
+            AutoBrowseTree.ROOT_ID ->
+                categoryMediaItem(AutoBrowseTree.ROOT_ID, "Ysiken Music")
+            AutoBrowseTree.FAVORITES_ID ->
+                categoryMediaItem(AutoBrowseTree.FAVORITES_ID, "Beğenilenler")
+            AutoBrowseTree.DOWNLOADS_ID ->
+                categoryMediaItem(AutoBrowseTree.DOWNLOADS_ID, "İndirilenler")
+            AutoBrowseTree.PLAYLISTS_ID ->
+                categoryMediaItem(AutoBrowseTree.PLAYLISTS_ID, "Çalma listeleri")
+            AutoBrowseTree.HISTORY_ID ->
+                categoryMediaItem(AutoBrowseTree.HISTORY_ID, "Geçmiş")
+            else -> {
+                val playlistId = AutoBrowseTree.playlistIdOf(mediaId)
+                if (playlistId != null) {
+                    val name = libraryRepository.playlistById(playlistId)?.name
+                        ?: "Çalma listesi"
+                    categoryMediaItem(mediaId, name)
+                } else {
+                    libraryRepository.songById(mediaId)?.let { songToAutoMediaItem(it) }
+                }
+            }
+        }
+    }
+
+    /** Sayfalama: pageSize <= 0 ise tümü; değilse page*pageSize dilimi. */
+    private fun pageSlice(items: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
+        if (pageSize <= 0) return items
+        val from = (page.coerceAtLeast(0) * pageSize).coerceAtMost(items.size)
+        return items.subList(from, minOf(from + pageSize, items.size))
+    }
+
+    private data class EnrichedQueue(val items: List<MediaItem>, val startIndex: Int)
+
+    /**
+     * Auto kökenli (URI'siz) öğeleri oynatılabilir forma çevirir: browsable
+     * kategoriler çocuklarına açılır, şarkılar mevcut buildMediaItem hattıyla
+     * URI'li öğeye dönüşür. URI'li öğeler aynen kalır. Başlangıç indeksi,
+     * orijinal işaretli öğenin genişletilmiş listedeki ilk karşılığına taşınır.
+     */
+    private suspend fun enrichAutoMediaItems(
+        mediaItems: List<MediaItem>,
+        startIndex: Int,
+    ): EnrichedQueue {
+        if (mediaItems.isEmpty()) return EnrichedQueue(emptyList(), 0)
+        val clampedStart = startIndex.coerceIn(0, mediaItems.lastIndex)
+        val out = mutableListOf<MediaItem>()
+        var newStartIndex = -1
+        mediaItems.forEachIndexed { index, item ->
+            if (index == clampedStart) newStartIndex = out.size
+            out.addAll(expandAutoMediaItem(item))
+        }
+        val resolvedStart = when {
+            out.isEmpty() -> 0
+            newStartIndex >= 0 -> newStartIndex.coerceAtMost(out.lastIndex)
+            else -> 0
+        }
+        return EnrichedQueue(out, resolvedStart)
+    }
+
+    private suspend fun expandAutoMediaItem(item: MediaItem, depth: Int = 0): List<MediaItem> {
+        if (item.localConfiguration?.uri != null || depth > 3) return listOf(item)
+        val metadata = item.mediaMetadata
+        if (metadata.isBrowsable == true) {
+            return libraryChildrenOf(item.mediaId)
+                .flatMap { expandAutoMediaItem(it, depth + 1) }
+        }
+        val local = try {
+            libraryRepository.songById(item.mediaId)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
+        return listOf(
+            buildMediaItemWithLocal(
+                videoId = item.mediaId,
+                title = metadata.title?.toString().orEmpty(),
+                artist = metadata.artist?.toString().orEmpty(),
+                durationSec = (metadata.durationMs ?: 0L) / 1000L,
+                thumbnail = metadata.artworkUri?.toString().orEmpty(),
+                local = local,
+            ),
+        )
     }
 
     private var widgetProgressJob: Job? = null
@@ -1608,6 +1758,9 @@ class PlaybackService : MediaSessionService() {
                             result
                         }
                     }
+                // WP-09: iptal yutulmaz; çevrimdışı fallback yalnız gerçek radyo hatalarında.
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (t: Throwable) {
                     android.util.Log.w("RadioSeed", "maybeLoadRadio: online radio error ($t), falling back to offlineRadioEngine")
                     radioSessionSeedId = null
@@ -1891,160 +2044,6 @@ class PlaybackService : MediaSessionService() {
         private const val MAX_MID_TRACK_RETRIES = 3
         private const val MAX_CONSECUTIVE_TRACK_ERRORS = 4
         private const val TRANSIENT_OFFLINE_WAIT_MS = 15_000L
-    }
-}
-
-/**
- * Binder 1 MB TransactionTooLargeException ve SystemUI bildirim çöküşünü önleyen
- * 512x512 piksel sınırlı ve inSampleSize optimizasyonlu BitmapLoader.
- *
- * Media3'ün varsayılan SimpleBitmapLoader'ı yerel ve FLAC/uzak kapakları ARGB_8888 olarak
- * ham boyutta (3000x3000px = 36MB) belleğe alıp IPC üzerinden SystemUI bildirimine
- * aktarmaya çalışarak TransactionTooLargeException oluşturuyordu. Bu loader,
- * BitmapFactory.Options.inSampleSize ile çözünürlüğü tam 256x256'ya sınırlar ve
- * yazılım bitmap'i (RGB_565) kullanarak Binder yükünü 1 MB'tan 128 KB'a indirir.
- */
-@OptIn(UnstableApi::class)
-class DownsampledBitmapLoader(
-    private val context: Context,
-) : BitmapLoader {
-
-    private val executor = MoreExecutors.listeningDecorator(
-        Executors.newSingleThreadExecutor()
-    )
-
-    fun shutdown() {
-        executor.shutdownNow()
-    }
-
-    override fun supportsMimeType(mimeType: String): Boolean {
-        return Util.isBitmapFactorySupportedMimeType(mimeType)
-    }
-
-    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
-        return executor.submit(Callable {
-            decodeSampledBitmap(data, 256, 256)
-        })
-    }
-
-    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
-        return executor.submit(Callable {
-            loadSampledBitmap(uri, 256, 256)
-        })
-    }
-
-    private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
-        val height = options.outHeight
-        val width = options.outWidth
-        var inSampleSize = 1
-
-        if (height > reqHeight || width > reqWidth) {
-            val halfHeight = height / 2
-            val halfWidth = width / 2
-            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize.coerceAtLeast(1)
-    }
-
-    private fun decodeSampledBitmap(data: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap {
-        val options = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        BitmapFactory.decodeByteArray(data, 0, data.size, options)
-        options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
-        options.inJustDecodeBounds = false
-        options.inPreferredConfig = Bitmap.Config.RGB_565
-        val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options)
-            ?: throw IllegalArgumentException("Could not decode image data")
-        return scaleDownIfNeeded(bitmap, reqWidth, reqHeight)
-    }
-
-    private fun loadSampledBitmap(uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap {
-        return when (uri.scheme) {
-            "file" -> {
-                val path = uri.path ?: throw IOException("Invalid file URI: $uri")
-                val options = BitmapFactory.Options().apply {
-                    inJustDecodeBounds = true
-                }
-                BitmapFactory.decodeFile(path, options)
-                options.inSampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
-                options.inJustDecodeBounds = false
-                options.inPreferredConfig = Bitmap.Config.RGB_565
-                val bitmap = BitmapFactory.decodeFile(path, options)
-                    ?: throw IOException("Could not decode file: $path")
-                scaleDownIfNeeded(bitmap, reqWidth, reqHeight)
-            }
-            "content" -> {
-                val streamBitmap = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { decodeSampledBitmap(it, reqWidth, reqHeight) }
-                }.getOrNull()
-                if (streamBitmap != null) return streamBitmap
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val thumbBitmap = runCatching {
-                        context.contentResolver.loadThumbnail(uri, Size(reqWidth, reqHeight), null)
-                    }.getOrNull()
-                    if (thumbBitmap != null) {
-                        return scaleDownIfNeeded(thumbBitmap, reqWidth, reqHeight)
-                    }
-                }
-
-                val embeddedBytes = runCatching {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(context, uri)
-                        retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
-                    } finally {
-                        runCatching { retriever.release() }
-                    }
-                }.getOrNull()
-                if (embeddedBytes != null) {
-                    return decodeSampledBitmap(embeddedBytes, reqWidth, reqHeight)
-                }
-
-                throw IOException("Could not open content URI: $uri")
-            }
-            "http", "https" -> {
-                val connection = (java.net.URL(uri.toString()).openConnection() as java.net.HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    instanceFollowRedirects = true
-                }
-                try {
-                    val stream = if (connection.responseCode in 200..299) {
-                        connection.inputStream
-                    } else {
-                        connection.errorStream?.close()
-                        throw IOException("HTTP ${connection.responseCode} for $uri")
-                    }
-                    val bytes = stream.use { it.readBytes() }
-                    decodeSampledBitmap(bytes, reqWidth, reqHeight)
-                } finally {
-                    connection.disconnect()
-                }
-            }
-            else -> throw IllegalArgumentException("Unsupported URI scheme: ${uri.scheme}")
-        }
-    }
-
-    private fun scaleDownIfNeeded(bitmap: Bitmap, maxW: Int, maxH: Int): Bitmap {
-        val maxDim = maxOf(bitmap.width, bitmap.height)
-        val targetMax = maxOf(maxW, maxH)
-        if (maxDim > targetMax) {
-            val scale = targetMax.toFloat() / maxDim
-            val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-            if (scaled !== bitmap) {
-                bitmap.recycle()
-            }
-            return scaled
-        }
-        return bitmap
     }
 }
 

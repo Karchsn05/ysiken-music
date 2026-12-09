@@ -71,6 +71,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 import java.lang.reflect.Proxy
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -293,10 +294,10 @@ class HomeScreenUiPerfContractTest {
     private fun awaitCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition() && System.currentTimeMillis() < deadline) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(10L)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10L))
         }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
+        org.junit.Assert.assertTrue("Koşul ${timeoutMs}ms içinde sağlanmadı", condition())
     }
 
     @Test

@@ -68,29 +68,77 @@ class V103StaticConfigAdversarialTest {
         }
     }
 
-    // ─────────────────────────── 2. Güncelleme dosya yolu ───────────────────────────
+    // ─────────────────────────── 2. Güncelleme dosya yolu & Manifest ───────────────────────────
 
     @Test
-    fun `update FileProvider exposes only the app-private Download directory`() {
+    fun `update FileProvider exposes only the app-private updates directory`() {
         val document = DocumentBuilderFactory.newInstance()
             .newDocumentBuilder()
             .parse(ProjectPaths.appFile("src/main/res/xml/update_paths.xml"))
 
-        val externalFiles = document.getElementsByTagName("external-files-path")
-        assertEquals("exactly one external-files-path entry expected", 1, externalFiles.length)
-        val element = externalFiles.item(0) as Element
-        assertEquals("Download/", element.getAttribute("path"))
+        val filesPaths = document.getElementsByTagName("files-path")
+        assertEquals("exactly one files-path entry expected", 1, filesPaths.length)
+        val element = filesPaths.item(0) as Element
+        assertEquals("updates", element.getAttribute("name"))
+        assertEquals("updates/", element.getAttribute("path"))
 
-        // Ortak Downloads (external-path) veya kök dosya sistemi açılmamalı:
-        // O1 sonrası APK yalnız doğrulanmış app-private dizinden kurulur.
-        assertFalse(
-            "update_paths.xml must not expose public/external storage",
-            document.getElementsByTagName("external-path").length > 0,
+        // Ortak/dış depolama, önbellek veya kök dosya sistemi açılmamalı:
+        // WP-01/WP-02 sonrası APK yalnız doğrulanmış internal filesDir/updates/ dizininden kurulur.
+        for (forbidden in listOf("external-files-path", "external-path", "root-path", "cache-path")) {
+            assertFalse(
+                "update_paths.xml must not expose <$forbidden>",
+                document.getElementsByTagName(forbidden).length > 0,
+            )
+        }
+    }
+
+    @Test
+    fun `updates directory is excluded from backup and device transfer`() {
+        val legacyBackup = excludes(ProjectPaths.appFile("src/main/res/xml/backup_rules.xml"))
+        val cloud = excludes(
+            ProjectPaths.appFile("src/main/res/xml/data_extraction_rules.xml"),
+            scope = "cloud-backup",
         )
-        assertFalse(
-            "update_paths.xml must not expose root paths",
-            document.getElementsByTagName("root-path").length > 0,
+        val transfer = excludes(
+            ProjectPaths.appFile("src/main/res/xml/data_extraction_rules.xml"),
+            scope = "device-transfer",
         )
+
+        val updatesExclude = "file" to "updates/"
+        assertTrue("backup_rules.xml must exclude file/updates/", updatesExclude in legacyBackup)
+        assertTrue("cloud-backup must exclude file/updates/", updatesExclude in cloud)
+        assertTrue("device-transfer must exclude file/updates/", updatesExclude in transfer)
+    }
+
+    @Test
+    fun `manifest declares UpdateDownloadService as dataSync FGS and omits UpdateInstallReceiver`() {
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val document = factory.newDocumentBuilder()
+            .parse(ProjectPaths.appFile("src/main/AndroidManifest.xml"))
+
+        val services = document.getElementsByTagName("service")
+        var updateService: Element? = null
+        for (i in 0 until services.length) {
+            val el = services.item(i) as Element
+            if (el.getAttributeNS(androidNs, "name") == ".service.UpdateDownloadService") {
+                updateService = el
+                break
+            }
+        }
+        assertTrue("AndroidManifest.xml must declare .service.UpdateDownloadService", updateService != null)
+        assertEquals("false", updateService!!.getAttributeNS(androidNs, "exported"))
+        assertEquals("dataSync", updateService.getAttributeNS(androidNs, "foregroundServiceType"))
+
+        val receivers = document.getElementsByTagName("receiver")
+        for (i in 0 until receivers.length) {
+            val el = receivers.item(i) as Element
+            val name = el.getAttributeNS(androidNs, "name")
+            assertFalse(
+                "Legacy UpdateInstallReceiver must be removed from AndroidManifest.xml",
+                name.contains("UpdateInstallReceiver"),
+            )
+        }
     }
 
     // ─────────────────────────── 3. Katman sınırı ───────────────────────────

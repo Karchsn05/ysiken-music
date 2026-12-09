@@ -122,4 +122,48 @@
 
     <!-- RR-UI-FIX1 — bildirim izni ret yolunda kullanıcı bilgisi (akış bozulmaz) -->
     <string name="notification_permission_denied_hint">Bildirim izni kapalı — medya bildirimini Ayarlar’dan açabilirsin</string>
+
+    <!-- WP-01 / WP-02 — Uygulama içi APK güncelleme indirme servisi -->
+    <string name="update_download_channel_name">Güncelleme İndiriliyor</string>
+    <string name="update_download_channel_desc">Uygulama güncelleme indirme ilerlemesi ve sonucu</string>
+    <string name="update_download_notif_title">Ysiken Music Güncellemesi</string>
+    <string name="update_download_notif_preparing">İndirme hazırlanıyor…</string>
+    <string name="update_download_notif_progress">Güncelleme indiriliyor: %%%1$d</string>
+    <string name="update_download_notif_verifying">Güncelleme doğrulanıyor…</string>
+    <string name="update_download_action_cancel">İptal</string>
+    <string name="update_download_action_github">GitHub\'dan İndir</string>
+    <string name="update_download_permission_title">Kurulum izni gerekli</string>
+    <string name="update_download_permission_text">Ayarlar\'dan bilinmeyen uygulama yükleme iznini verdikten sonra tekrar dokunun</string>
+    <string name="update_download_failed_title">Güncelleme başarısız</string>
+    <string name="update_download_failed_start">İndirme servisi başlatılamadı</string>
+    <string name="update_download_failed_invalid_url">Geçersiz güncelleme bağlantısı</string>
+    <string name="update_download_failed_generic">Güncelleme indirilemedi</string>
+    <string name="update_download_timeout">Güncelleme indirmesi zaman aşımına uğradı</string>
+
+    <!-- WP-06 — Shazam ile tanıma rızası (varsayılan kapalı) -->
+    <string name="shazam_consent_title">Shazam ile tanıma izni</string>
+    <string name="shazam_consent_subtitle">Kapalıyken şarkı tanıma çalışmaz; konumun gönderilmez</string>
+    <string name="shazam_consent_dialog_title">Shazam ile tanıma izni</string>
+    <string name="shazam_consent_dialog_body">Şarkı tanıdığında ses parmak izin ve saat dilimin amp.shazam.com adresine gönderilir. Konumun gönderilmez.</string>
+    <string name="shazam_consent_accept">Kabul et</string>
+    <string name="shazam_consent_decline">Vazgeç</string>
+    <string name="shazam_consent_required">Şarkı tanıma için önce Ayarlar ekranından Shazam ile tanıma iznini aç</string>
+
+    <!-- Veri yedeği — veritabanı dışa aktarma ve geri yükleme -->
+    <string name="backup_section_title">Veri Yedeği</string>
+    <string name="backup_export_title">Veritabanını dışa aktar</string>
+    <string name="backup_export_subtitle">Veritabanının ZIP yedeğini oluşturur</string>
+    <string name="backup_export_action">Dışa Aktar</string>
+    <string name="backup_restore_title">Yedeği geri yükle</string>
+    <string name="backup_restore_subtitle">Mevcut veriler yedekle değiştirilir</string>
+    <string name="backup_restore_action">Geri Yükle</string>
+    <string name="backup_restore_confirm_title">Geri yüklemeyi onayla</string>
+    <string name="backup_restore_confirm_body">Mevcut veriler yedekle birlikte DEĞİŞTİRİLECEK ve uygulama yeniden başlatılacak. Devam?</string>
+    <string name="backup_restore_confirm_cancel">Vazgeç</string>
+    <string name="backup_export_success_fmt">Yedek oluşturuldu: %1$s</string>
+    <string name="backup_restore_success">Yedek geri yüklendi</string>
+    <string name="backup_restore_success_restart">Yedek geri yüklendi. Uygulama yeniden başlatılıyor…</string>
+    <string name="backup_restore_rejected_fmt">Yedek reddedildi: %1$s</string>
+    <string name="backup_failed_fmt">İşlem başarısız: %1$s</string>
+    <string name="backup_failed_generic">İşlem başarısız oldu</string>
 </resources>

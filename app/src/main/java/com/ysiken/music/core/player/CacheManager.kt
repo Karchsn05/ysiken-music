@@ -372,17 +372,20 @@ class CacheManager @Inject constructor(
         if (!isInitialScanDone) {
             synchronized(this) {
                 if (!isInitialScanDone) {
-                    val allKeys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
-                    val validKeys = allKeys.filter { PlaybackCacheKeys.isValid(it) }
-                    val staleKeys = trackedKeys.filter { it !in validKeys }
-                    if (staleKeys.isNotEmpty()) untrackKeys(staleKeys)
-                    if (validKeys.isNotEmpty()) trackKeys(validKeys)
-                    for (k in validKeys) {
-                        if (isKeyFullyCached(k)) {
-                            fullyCachedSet.add(PlaybackCacheKeys.videoId(k) ?: k)
+                    // WP-09: anahtar okuması başarısızsa tarama "tamamlandı" işaretlenmez; sonraki çağrı yeniden dener.
+                    val allKeys = runCatching { cache.keys.toList() }.getOrNull()
+                    if (allKeys != null) {
+                        val validKeys = allKeys.filter { PlaybackCacheKeys.isValid(it) }
+                        val staleKeys = trackedKeys.filter { it !in validKeys }
+                        if (staleKeys.isNotEmpty()) untrackKeys(staleKeys)
+                        if (validKeys.isNotEmpty()) trackKeys(validKeys)
+                        for (k in validKeys) {
+                            if (isKeyFullyCached(k)) {
+                                fullyCachedSet.add(PlaybackCacheKeys.videoId(k) ?: k)
+                            }
                         }
+                        isInitialScanDone = true
                     }
-                    isInitialScanDone = true
                 }
             }
         }

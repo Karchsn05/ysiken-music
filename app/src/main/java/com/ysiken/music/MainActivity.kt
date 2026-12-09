@@ -40,12 +40,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.zIndex
 import com.ysiken.music.ui.components.LocalOfflineMode
-import com.ysiken.music.core.common.toImmutableList
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
@@ -103,18 +99,16 @@ import androidx.compose.ui.graphics.isUnspecified
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
-import com.ysiken.music.ui.components.AddToPlaylistDialog
-import com.ysiken.music.ui.components.ArtistFollowConflictDialog
 import com.ysiken.music.ui.components.DownloadQueueChip
-import com.ysiken.music.ui.components.GlassPill
+import com.ysiken.music.ui.components.AnimatedBottomBar
+import com.ysiken.music.ui.components.AppDialogsHost
+import com.ysiken.music.ui.components.AppToastHost
+import com.ysiken.music.ui.components.NetworkBannerHost
 import com.ysiken.music.ui.components.MiniPlayerContent
-import com.ysiken.music.ui.components.OptionsSheet
-import com.ysiken.music.ui.components.SongOption
 import com.ysiken.music.ui.home.HomeScreen
 import com.ysiken.music.ui.library.LibraryScreen
 import com.ysiken.music.ui.library.PlaylistDetailScreen
 import com.ysiken.music.ui.browse.BrowseScreen
-import com.ysiken.music.ui.navigation.BottomNavBar
 import com.ysiken.music.ui.navigation.BottomTab
 import com.ysiken.music.ui.navigation.Routes
 import com.ysiken.music.ui.player.PlayerScreenContent
@@ -139,7 +133,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import javax.inject.Inject
 
-private val BottomBarShape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp)
 private val JamHudShape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
 
 /** RR-UI-FIX1: "bildirim izni daha önce soruldu" kalıcı bayrağı (prefs anahtarları). */
@@ -682,7 +675,6 @@ private fun AppRoot(appViewModel: AppViewModel) {
                 // ═══ KEŞFET sekmesi: kendi yığını (hi-fi, ayarlar, önbellek, gezinme) ═══
                 navigation(startDestination = Routes.HOME, route = Routes.HOME_GRAPH) {
                     composable(Routes.HOME) {
-                        val context = androidx.compose.ui.platform.LocalContext.current
                         HomeScreen(
                             onOpenOptions = appViewModel::openOptions,
                             glassTint = targetGlassTint,
@@ -690,26 +682,6 @@ private fun AppRoot(appViewModel: AppViewModel) {
                             backdrop = backdrop,
                             onOpenLibrary = { selectTab(BottomTab.Library) },
                             onOpenHiFi = { navController.navigate(Routes.HOME_HIFI) },
-                            onStartJam = {
-                                // Tek dokunuş: İnternet modu jam + Jam kodu paylaşım sayfası
-                                appViewModel.jamController.startHostingInternet()
-                                val code = appViewModel.jamController.state.value.roomCode ?: appViewModel.jamController.state.value.inviteLink
-                                if (code != null) {
-                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(android.content.Intent.EXTRA_TEXT, code)
-                                    }
-                                    context.startActivity(
-                                        android.content.Intent.createChooser(send, "Jam Kodu"),
-                                    )
-                                } else {
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "Wi-Fi ağı bulunamadı — Ayarlar'dan İnternet modunu dene",
-                                        android.widget.Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            },
                             onOpenSettings = { navController.navigate(Routes.HOME_SETTINGS) },
                             onBrowse = { id -> navController.navigate(Routes.homeBrowse(id)) },
                         )
@@ -989,28 +961,6 @@ private fun AppRoot(appViewModel: AppViewModel) {
 }
 
 @Composable
-private fun AnimatedBottomBar(
-    backdrop: com.kyant.backdrop.Backdrop?,
-    tintState: androidx.compose.runtime.State<Color>,
-    currentRoute: String?,
-    onTabSelect: (BottomTab) -> Unit,
-) {
-    com.ysiken.music.ui.components.GlassSurface(
-        backdrop = backdrop,
-        shape = BottomBarShape,
-        tintProducer = { tintState.value },
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 3.dp),
-    ) {
-        BottomNavBar(
-            currentRoute = currentRoute,
-            onTabSelect = onTabSelect,
-        )
-    }
-}
-
-@Composable
 private fun PlayerSheetHost(
     nowPlaying: com.ysiken.music.core.player.NowPlaying,
     sheetState: PlayerSheetState,
@@ -1233,20 +1183,6 @@ private fun JamNotificationHud(
 }
 
 @Composable
-private fun AppToastHost(
-    appViewModel: AppViewModel,
-    snackbarHostState: SnackbarHostState,
-) {
-    val toast by appViewModel.toast.collectAsStateWithLifecycle()
-    LaunchedEffect(toast) {
-        toast?.let {
-            snackbarHostState.showSnackbar(it)
-            appViewModel.consumeToast()
-        }
-    }
-}
-
-@Composable
 private fun JamNotificationHost(
     appViewModel: AppViewModel,
     tintState: androidx.compose.runtime.State<Color>,
@@ -1278,179 +1214,5 @@ private fun JamNotificationHost(
     }
 }
 
-@Composable
-private fun NetworkBannerHost(
-    appViewModel: AppViewModel,
-    backdrop: com.kyant.backdrop.Backdrop?,
-    targetGlassTint: Color,
-) {
-    val bannerState by appViewModel.networkBannerState.collectAsStateWithLifecycle()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(100f),
-        contentAlignment = androidx.compose.ui.Alignment.TopCenter,
-    ) {
-        AnimatedVisibility(
-            visible = bannerState != AppViewModel.NetworkBannerState.Hidden,
-            enter = fadeIn() + slideInVertically { -it },
-            exit = fadeOut() + slideOutVertically { -it },
-            modifier = Modifier
-                .statusBarsPadding()
-                .padding(top = 12.dp),
-        ) {
-            val (icon, iconTint, text) = when (bannerState) {
-                AppViewModel.NetworkBannerState.OfflineForced ->
-                    Triple(Icons.Filled.CloudOff, Color(0xFFFFB74D), "Çevrimdışı mod")
-                AppViewModel.NetworkBannerState.OfflineAuto ->
-                    Triple(Icons.Filled.CloudOff, Color(0xFFFF8A65), "Çevrimdışı mod")
-                else ->
-                    Triple(Icons.Filled.CloudDone, Color(0xFF81C784), "Bağlantı sağlandı")
-            }
-
-            GlassPill(
-                backdrop = backdrop,
-                tint = targetGlassTint,
-                onClick = null,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppDialogsHost(
-    appViewModel: AppViewModel,
-    currentTabGraph: () -> String,
-    navController: androidx.navigation.NavController,
-) {
-    val suggestionSong by appViewModel.jamController.songSuggestion.collectAsStateWithLifecycle()
-    val jamState by appViewModel.jamController.state.collectAsStateWithLifecycle()
-    val optionsSong by appViewModel.optionsSong.collectAsStateWithLifecycle()
-    val likedIds by appViewModel.likedIds.collectAsStateWithLifecycle()
-    val optionsDownloaded by appViewModel.optionsDownloaded.collectAsStateWithLifecycle()
-    val isOptionsArtistFollowed by appViewModel.isOptionsArtistFollowed.collectAsStateWithLifecycle()
-    val followConflict by appViewModel.followConflict.collectAsStateWithLifecycle()
-    val playlists by appViewModel.playlists.collectAsStateWithLifecycle()
-    var showPlaylistDialog by remember { mutableStateOf(false) }
-
-    suggestionSong?.let { song ->
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val hostName = jamState.hostName?.ifBlank { "DJ" } ?: "DJ"
-        com.ysiken.music.ui.components.SongSuggestionSheet(
-            song = song,
-            hostName = hostName,
-            onDismiss = appViewModel.jamController::dismissSongSuggestion,
-            onRequestPlay = {
-                appViewModel.jamController.requestPlay(song)
-                android.widget.Toast.makeText(context, "İstek $hostName'a iletildi", android.widget.Toast.LENGTH_SHORT).show()
-                appViewModel.jamController.dismissSongSuggestion()
-            },
-            onAddToQueue = {
-                appViewModel.jamController.addToHostQueue(song)
-                android.widget.Toast.makeText(context, "İstek $hostName'a iletildi", android.widget.Toast.LENGTH_SHORT).show()
-                appViewModel.jamController.dismissSongSuggestion()
-            },
-        )
-    }
-
-    optionsSong?.let { song ->
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val isLiked = likedIds.contains(song.videoId)
-        OptionsSheet(
-            song = song,
-            isDownloaded = optionsDownloaded,
-            isLiked = isLiked,
-            artistFollowed = isOptionsArtistFollowed,
-            guestMode = jamState.role == com.ysiken.music.data.jam.JamController.Role.GUEST,
-            onDismiss = appViewModel::closeOptions,
-            onToggleLike = { appViewModel.toggleLikeFromOptions(song) },
-            onToggleArtistFollow = { appViewModel.toggleArtistFollow(song) },
-            onHiFiSearch = {
-                appViewModel.openHiFiForSong(song)
-                navController.navigate(Routes.hifiIn(currentTabGraph()))
-                appViewModel.closeOptions()
-            },
-            onJamShare = { appViewModel.shareViaJam(song) },
-            onRadio = { appViewModel.startRadio(song) },
-            onAction = { option ->
-                when (option) {
-                    SongOption.AddToQueue -> appViewModel.addToQueue(song)
-                    SongOption.PlayNext -> appViewModel.playNext(song)
-                    SongOption.AddToPlaylist -> showPlaylistDialog = true
-                    SongOption.GoToArtist -> {
-                        song.artistBrowseId?.let {
-                            navController.navigate(Routes.browseIn(currentTabGraph(), it))
-                        }
-                        appViewModel.closeOptions()
-                    }
-                    SongOption.GoToAlbum -> {
-                        song.albumId?.let {
-                            navController.navigate(Routes.browseIn(currentTabGraph(), it))
-                        }
-                        appViewModel.closeOptions()
-                    }
-                    SongOption.Export -> appViewModel.export(song)
-                    SongOption.Download -> appViewModel.download(song)
-                    SongOption.DeleteDownload -> appViewModel.deleteDownload(song)
-                    SongOption.Share -> appViewModel.share(song)
-                    SongOption.RemoveLiked -> appViewModel.closeOptions()
-                    SongOption.DislikeSong -> appViewModel.dislikeSong(song)
-                    SongOption.DislikeArtist -> appViewModel.dislikeArtist(song.artist)
-                    SongOption.JamSuggest -> {
-                        appViewModel.jamController.requestPlay(song)
-                        android.widget.Toast.makeText(context, "Şarkı ev sahibine önerildi", android.widget.Toast.LENGTH_SHORT).show()
-                        appViewModel.closeOptions()
-                    }
-                    SongOption.JamAddToQueue -> {
-                        appViewModel.jamController.addToHostQueue(song)
-                        android.widget.Toast.makeText(context, "Şarkı Jam sırasına eklendi", android.widget.Toast.LENGTH_SHORT).show()
-                        appViewModel.closeOptions()
-                    }
-                }
-            },
-        )
-    }
-
-    if (showPlaylistDialog) {
-        optionsSong?.let { song ->
-            AddToPlaylistDialog(
-                playlists = playlists.toImmutableList(),
-                onDismiss = { showPlaylistDialog = false },
-                onCreateAndAdd = { name ->
-                    appViewModel.addToNewPlaylist(song, name)
-                    showPlaylistDialog = false
-                },
-                onSelect = { playlist ->
-                    appViewModel.addToExistingPlaylist(playlist, song)
-                    showPlaylistDialog = false
-                },
-            )
-        }
-    }
-
-    followConflict?.let { conflict ->
-        ArtistFollowConflictDialog(
-            artistName = conflict.name,
-            existing = conflict.existing.toImmutableList(),
-            onKeepExisting = { appViewModel.resolveFollowConflict(false) },
-            onMergeFollowNew = { appViewModel.resolveFollowConflict(true) },
-        )
-    }
-}
 
 

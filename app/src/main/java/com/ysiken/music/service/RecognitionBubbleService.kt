@@ -33,6 +33,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.ysiken.music.R
+import com.ysiken.music.core.common.LyricsSyncController
 import com.ysiken.music.core.network.InnertubeClient
 import com.ysiken.music.data.lyrics.LyricsRepository
 import com.ysiken.music.data.lyrics.SyncedLyrics
@@ -42,9 +43,7 @@ import com.ysiken.music.data.recognition.RecognitionHistoryRepository
 import com.ysiken.music.data.recognition.recognizedTargetId
 import com.ysiken.music.data.recognition.SongRecognitionManager
 import com.ysiken.music.data.settings.SettingsRepository
-import androidx.compose.ui.graphics.toArgb
-import com.ysiken.music.ui.theme.AppThemeMode
-import com.ysiken.music.ui.theme.AppThemeMode.Companion.fromId
+import com.ysiken.music.domain.model.ThemeModeId
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,7 +65,7 @@ import kotlin.math.hypot
  *  - TEMA RENGİ: programatik boyama (Görev E) — ic_logo_glyph altta,
  *    ic_logo_hand aksanla SrcIn tint ÜSTTE (REV11 E 2026-10-07: katman sırası
  *    orijinal ic_logo.xml ile aynılandı); her paletten (yeni dahil)
- *    swatchPrimary gelir; Ayarlar'da tema değişince simge ANINDA
+ *    ThemeModeId.accentArgb gelir; Ayarlar'da tema değişince simge ANINDA
  *    değişir (applyThemeAccent eski glow görevini ikon seçimine çevirdi).
  *  - NABIZ yalnız TANIMA SIRASINDA: boşta simge sabit durur (pulse YOK); dinleme
  *    başlayınca scale 1.0 → 1.12 nabız, bırakınca durur. Dinleme göstergesi budur.
@@ -112,7 +111,7 @@ class RecognitionBubbleService : Service() {
 
     /** Simge varyantı için son bilinen tema (overlay kurulmadan önce de tutulur). */
     @Volatile
-    private var currentThemeMode: AppThemeMode = AppThemeMode.RED
+    private var currentThemeMode: ThemeModeId = ThemeModeId.RED
 
     /** Sürükleme sırasında görünen alt-orta kapatma hedefi (ayrı window). */
     private var closeTarget: FrameLayout? = null
@@ -152,7 +151,7 @@ class RecognitionBubbleService : Service() {
         // Tema akışı: tema değişince simge varyantı (ikon) anında yenilenir.
         serviceScope.launch {
             settingsRepository.settings.collect { s ->
-                val mode = fromId(s.themeMode)
+                val mode = ThemeModeId.fromId(s.themeMode)
                 currentThemeMode = mode
                 mainHandler.post { applyThemeAccent(mode) }
             }
@@ -202,6 +201,7 @@ class RecognitionBubbleService : Service() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         // Doğruluk: baloncuk öldüyse Ayarlar anahtarı da kapanmalı (switch ↔ gerçek durum).
         runCatching { settingsRepository.setFloatingRecognition(false) }
+            .onFailure { android.util.Log.w("RecognitionBubble", "floatingRecognition kapatılamadı: ${it.message}") } // WP-09 S2: servis ölürken tercih uyumu sessiz kalmaz
         super.onDestroy()
     }
 
@@ -625,23 +625,23 @@ class RecognitionBubbleService : Service() {
      *  PorterDuff alpha birleşimi transparent alanları aksanla doldurup
      *  logonun arkasında renkli kare üretir (rev5/d00 kullanıcı bulgusu);
      *  SrcIn transparent'ı 0 alpha'da tutar (yalnız el silueti boyanır).
-     *  Yeni palet eklemek vektör XML İSTEMEZ; swatchPrimary'den otomatik
+     *  Yeni palet eklemek vektör XML İSTEMEZ; accentArgb'den otomatik
      *  gelir. Tema değişince ANINDA yeniden boyar.
      *  REV11 Görev E (2026-10-07) — KATMAN SIRALASI DÜZELTİLDİ (kullanıcı:
      *  "katman sıralaması ters"): LayerDrawable İLK üyeyi ALTA çizer. Orijinal
      *  ic_logo.xml'de üçgen önce, el sonra çizilir (elin parmağı üçgeni örter).
      *  Eski arrayOf(hand, glyph) sırası üçgeni elin ÜSTÜNE biniyordu → artık
      *  arrayOf(glyph, hand): üçgen altta, el üstte. */
-    private fun applyThemeAccent(mode: AppThemeMode) {
+    private fun applyThemeAccent(mode: ThemeModeId) {
         currentThemeMode = mode
-        lyricsActive?.setTextColor(mode.swatchPrimary.toArgb())
+        lyricsActive?.setTextColor(mode.accentArgb.toInt())
         val icon = bubbleIcon ?: return
         val glyph = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_logo_glyph)
             ?.mutate() ?: return
         val handFill = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_logo_hand_fill)
             ?.mutate() ?: return
         handFill.setTintMode(android.graphics.PorterDuff.Mode.SRC_IN)
-        handFill.setTint(mode.swatchPrimary.toArgb())
+        handFill.setTint(mode.accentArgb.toInt())
         val handOutline = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.ic_logo_hand_outline)
             ?.mutate() ?: return
         icon.setImageDrawable(android.graphics.drawable.LayerDrawable(arrayOf(glyph, handFill, handOutline)))
@@ -824,17 +824,25 @@ class RecognitionBubbleService : Service() {
             ?.setInterpolator(DecelerateInterpolator(1.2f))
             ?.start()
 
-        lyricsActive?.setTextColor(currentThemeMode.swatchPrimary.toArgb())
+        lyricsActive?.setTextColor(currentThemeMode.accentArgb.toInt())
 
         lyricsFlowJob?.cancel()
         lyricsFlowJob = serviceScope.launch {
             val startUptime = resultShownTimestamp
             val lines = synced.lines.sortedBy { it.timeMs }
+            val lineTimesMs = lines.map { it.timeMs }
             val lastLine = lines.lastOrNull()
             var lastActiveText = ""
             while (isActive && gen == generation) {
                 // Senkronize canlı karaoke akışı (+250ms vokal erken algılama ofseti ile tam senkron)
-                val currentTrackTime = (android.os.SystemClock.uptimeMillis() - startUptime) + recognizedMatchOffsetMs + LYRICS_SYNC_OFFSET_MS
+                val currentTrackTime = LyricsSyncController.effectivePosition(
+                    LyricsSyncController.extrapolate(
+                        recognizedMatchOffsetMs,
+                        startUptime,
+                        android.os.SystemClock.uptimeMillis(),
+                    ),
+                    LYRICS_SYNC_OFFSET_MS,
+                )
 
                 // Şarkının son sözü söylendikten ve süre tamamlandıktan sonra kutucuk otomatik kapanır
                 if (lastLine != null && currentTrackTime >= lastLine.timeMs + 4000L) {
@@ -846,7 +854,7 @@ class RecognitionBubbleService : Service() {
                     break
                 }
 
-                val currIdx = lines.indexOfLast { it.timeMs <= currentTrackTime }
+                val currIdx = LyricsSyncController.lineIndexAt(lineTimesMs, currentTrackTime)
                 val curr = if (currIdx < 0) {
                     "♪ Müzik Çalıyor ♪"
                 } else {
@@ -970,6 +978,16 @@ class RecognitionBubbleService : Service() {
 
     private fun startRecognition(preferHeadphone: Boolean = false) {
         if (session.state.value.phase == RecognitionSession.Phase.LISTENING) return
+        // WP-06 rıza kapısı: Shazam izni yoksa recognize ÇAĞRILMAZ. Servis
+        // bağlamında mevcut desen hata rozetidir; mesaj kullanıcıyı
+        // Ayarlar'daki rıza anahtarına yönlendirir.
+        if (!settingsRepository.settings.value.shazamConsent) {
+            val gen = ++generation
+            val msg = getString(R.string.shazam_consent_required)
+            session.setError(msg)
+            showErrorUi(msg, gen)
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
@@ -1050,6 +1068,14 @@ class RecognitionBubbleService : Service() {
     }
 
     private fun triggerHeadphoneCapture() {
+        // WP-06: kulaklık yakalama yolu da rıza kapısından geçer.
+        if (!settingsRepository.settings.value.shazamConsent) {
+            val gen = ++generation
+            val msg = getString(R.string.shazam_consent_required)
+            session.setError(msg)
+            showErrorUi(msg, gen)
+            return
+        }
         generation++
         session.setIdle()
         closeCard()
@@ -1106,7 +1132,8 @@ class RecognitionBubbleService : Service() {
         lyricsJob = serviceScope.launch {
             val synced = runCatching {
                 lyricsRepository.fetchSyncedLyrics(track.title, track.artist, 0L)
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: söz çekmede iptal yutulmaz
+                .getOrNull()
             if (gen != generation) return@launch
             if (synced != null && synced.lines.isNotEmpty()) {
                 val elapsed = android.os.SystemClock.uptimeMillis() - resultShownTimestamp
@@ -1229,7 +1256,7 @@ class RecognitionBubbleService : Service() {
         private const val FLING_DURATION_MS = 320L
         private const val EDGE_MARGIN = 20
         private const val ERROR_CARD_MS = 4_000L
-        private const val LYRICS_SYNC_OFFSET_MS = 250L
+        private const val LYRICS_SYNC_OFFSET_MS = LyricsSyncController.DEFAULT_OFFSET_MS
 
         /** Baloncuğu başlatır; [autoRecognize] true ise açılır açılmaz tanımaya kalkar; [preferHeadphone] true ise kulaklık içi yakalamayı tercih eder. */
         fun start(

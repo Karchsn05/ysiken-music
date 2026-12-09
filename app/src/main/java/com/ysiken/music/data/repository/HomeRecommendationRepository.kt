@@ -91,6 +91,101 @@ internal suspend fun <T> fetchWithLatencyBudget(
 }
 
 /**
+ * Sınırlı kapasiteli + TTL'li LRU önbellek: en yaşlı giriş kapasite aşımında tahliye
+ * edilir, süresi dolan giriş okumada düşürülür. Tüm erişim `synchronized`.
+ */
+internal class BoundedTtlCache<K : Any, V : Any>(
+    private val maxSize: Int,
+    private val ttlMs: Long,
+    private val now: () -> Long = { System.currentTimeMillis() },
+) {
+    private data class Entry<V>(val value: V, val storedAtMs: Long)
+
+    private val effectiveMaxSize: Int = maxSize.coerceAtLeast(1)
+
+    private val entries = object : LinkedHashMap<K, Entry<V>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, Entry<V>>?): Boolean =
+            size > effectiveMaxSize
+    }
+
+    @Synchronized
+    fun get(key: K): V? {
+        val entry = entries[key] ?: return null
+        if (now() - entry.storedAtMs >= ttlMs) {
+            entries.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    @Synchronized
+    fun put(key: K, value: V) {
+        entries[key] = Entry(value, now())
+    }
+
+    @Synchronized
+    fun remove(key: K) {
+        entries.remove(key)
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+    }
+
+    @Synchronized
+    fun size(): Int = entries.size
+}
+
+/**
+ * Sınırlı kapasiteli, yaş-sıralı küme: en yeni öğeler tutulur; duplicate `add`
+ * öğeyi kuyruğa (en yeni) taşır ve `false` döner. Tüm erişim `synchronized`.
+ *
+ * NOT: `kotlin.collections.AbstractSet` salt-okunurdur; mutable küme için
+ * `AbstractMutableSet` gerekir.
+ */
+internal class BoundedAgeSet(
+    private val maxSize: Int,
+) : AbstractMutableSet<String>() {
+    private val effectiveMaxSize: Int = maxSize.coerceAtLeast(1)
+    private val backing = LinkedHashSet<String>()
+
+    override val size: Int
+        get() = synchronized(this) { backing.size }
+
+    @Synchronized
+    override fun add(element: String): Boolean {
+        if (!backing.add(element)) {
+            backing.remove(element)
+            backing.add(element)
+            return false
+        }
+        while (backing.size > effectiveMaxSize) {
+            val eldest = backing.first()
+            backing.remove(eldest)
+        }
+        return true
+    }
+
+    @Synchronized
+    override fun remove(element: String): Boolean = backing.remove(element)
+
+    @Synchronized
+    override fun contains(element: String): Boolean = element in backing
+
+    @Synchronized
+    override fun clear() {
+        backing.clear()
+    }
+
+    override fun iterator(): MutableIterator<String> = synchronized(this) { ArrayList(backing).iterator() }
+}
+
+/** Tekil raf güncellemesinin uygulanabilirlik kararı (üretim (generation) eşitliği). */
+internal fun shouldApplyShelfRefresh(expectedGeneration: Long, currentGeneration: Long): Boolean =
+    expectedGeneration == currentGeneration
+
+/**
  * Ana sayfa kişiselleştirilmiş öneri motoru (Faz 3 & Devir 43).
  *
  *  - refreshMutex: single-flight (thundering herd yok)
@@ -134,11 +229,16 @@ class HomeRecommendationRepository @Inject constructor(
     )
 
     private val refreshMutex = Mutex()
-    private val radioCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Song>>>()
+    // cachedFeed/lastFetchTime YALNIZ refreshMutex altında erişilir.
+    // feedGeneration: loadFeedSnapshot ve refreshShelf anlık görüntüsünde artar;
+    // tekil raf güncellemesi ancak üretim hâlâ aynıysa uygulanır.
+    private val feedGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val radioCache = BoundedTtlCache<String, List<Song>>(RADIO_CACHE_MAX_ENTRIES, RADIO_CACHE_TTL_MS)
     private val radioGate = Semaphore(2)
     // Görev F: takip edilen sanatçı sayfası taramaları — radyo kapısından AYRI
     // kapı (aynı desen: eşzamanlılık 2), kendi TTL önbelleğiyle.
-    private val artistTracksCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Song>>>()
+    private val artistTracksCache =
+        BoundedTtlCache<String, List<Song>>(ARTIST_TRACKS_CACHE_MAX_ENTRIES, ARTIST_TRACKS_TTL_MS)
     private val artistGate = Semaphore(2)
 
     private var cachedFeed: List<HomeShelf>? = null
@@ -157,7 +257,8 @@ class HomeRecommendationRepository @Inject constructor(
 
     // Tohum soğutması: son yenilemelerde kullanılan tohumlar bir daha seçilmez
     // (havuz izin veriyorsa) → pull-to-refresh her seferinde farklı müzik getirir.
-    private val recentSeedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Sınırlı (24): en yeniler tutulur; duplicate add tazeler.
+    private val recentSeedIds = BoundedAgeSet(24)
     // Son önerilen şarkıların soğutma havuzu (bounded ~200 ID)
     private val recentRecommendedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val recentRecommendedOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -166,15 +267,6 @@ class HomeRecommendationRepository @Inject constructor(
 
     private fun recordRecentSeed(seedId: String) {
         recentSeedIds.add(seedId)
-        if (recentSeedIds.size > 24) {
-            val iter = recentSeedIds.iterator()
-            var count = 0
-            while (iter.hasNext() && count < 12) {
-                iter.next()
-                iter.remove()
-                count++
-            }
-        }
     }
 
     private fun recordRecentRecommended(videoIds: Iterable<String>) {
@@ -230,7 +322,13 @@ class HomeRecommendationRepository @Inject constructor(
         }.getOrNull()
     }
 
-    suspend fun loadFeedSnapshot(): List<HomeShelf>? {
+    suspend fun loadFeedSnapshot(): List<HomeShelf>? = refreshMutex.withLock {
+        loadFeedSnapshotLocked()
+    }
+
+    /** Mutex sahipliğinde çalışır; çağıran kilidi tutuyor olmalıdır (yeniden giriş YOK). */
+    private suspend fun loadFeedSnapshotLocked(): List<HomeShelf>? {
+        feedGeneration.incrementAndGet()
         val loaded = readFeedSnapshotFromDisk()
         if (loaded != null) {
             cachedFeed = loaded
@@ -249,6 +347,7 @@ class HomeRecommendationRepository @Inject constructor(
         val snapshot = readFeedSnapshotFromDisk()
 
         val allDownloadedEntities = runCatching { libraryDao.downloadedSongsOnce() }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             .getOrDefault(emptyList())
             .filter { !it.hidden }
         val allDownloadedSongs = allDownloadedEntities
@@ -268,6 +367,7 @@ class HomeRecommendationRepository @Inject constructor(
         val cachedOnlyIds = (playableIndex?.cachedIds?.value.orEmpty() - downloadedIdSet).toList()
         if (cachedOnlyIds.isNotEmpty()) {
             val cachedSongs = runCatching { libraryDao.getSongsByIds(cachedOnlyIds.take(40)) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 .getOrDefault(emptyList())
                 .filter { !it.hidden }
                 .map { it.toSong() }
@@ -298,6 +398,7 @@ class HomeRecommendationRepository @Inject constructor(
         val forgottenDownloads = runCatching {
             libraryDao.forgottenDownloadedSongs(forgottenCutoff, 15)
         }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             .getOrDefault(emptyList())
             .map { it.toSong() }
             .filterNot { feedbackRepository.isBlacklisted(it.videoId, it.artist) }
@@ -386,7 +487,7 @@ class HomeRecommendationRepository @Inject constructor(
                 saveFeedSnapshot(cold)
                 return@withLock cold
             }
-            return@withLock loadFeedSnapshot() ?: cold
+            return@withLock loadFeedSnapshotLocked() ?: cold
         }
 
         val hadRemoteSeedSlots = slots.any { it.id != "forgotten" && it.videoIds.isNotEmpty() }
@@ -516,7 +617,7 @@ class HomeRecommendationRepository @Inject constructor(
         // frequent_plays veya forgotten kaldıysa), cachedFeed ve lastFetchTime'ı güncelleme;
         // varsa diskteki son başarılı snapshot'ı döndür.
         if (hadRemoteSeedSlots && remoteShelfCount == 0) {
-            return@withLock loadFeedSnapshot()?.takeIf { it.isNotEmpty() } ?: shelves
+            return@withLock loadFeedSnapshotLocked()?.takeIf { it.isNotEmpty() } ?: shelves
         }
 
         cachedFeed = shelves
@@ -540,7 +641,12 @@ class HomeRecommendationRepository @Inject constructor(
      */
     suspend fun refreshShelf(shelfId: String): HomeShelf? {
         val refreshEpoch = refreshCounter.incrementAndGet()
-        val currentFeed = cachedFeed.orEmpty()
+        // Anlık görüntü + üretim mutex altında alınır; ağ/yerel iş mutex DIŞINDA
+        // yapılır, sonuç üretim hâlâ aynıysa mutex altında uygulanır.
+        val (currentFeed, generation) = refreshMutex.withLock {
+            val gen = feedGeneration.incrementAndGet()
+            cachedFeed.orEmpty() to gen
+        }
         val currentShelf = currentFeed.firstOrNull { it.id == shelfId }
         val currentShelfSongIds = currentShelf?.songs?.map { it.videoId }?.toSet().orEmpty()
 
@@ -557,16 +663,22 @@ class HomeRecommendationRepository @Inject constructor(
             val currentArtists = currentShelf?.songs?.map { it.artist }?.toSet().orEmpty()
             val updated = followedArtistsShelf(seen, currentArtists, currentShelfSongIds)
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
         if (shelfId == "frequent_plays") {
             val updated = frequentShelf(currentShelfSongIds)
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
@@ -582,32 +694,44 @@ class HomeRecommendationRepository @Inject constructor(
                 HomeShelf("forgotten", "Unuttuğun Favoriler", forgottenSongs.take(12))
             } else null
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
         if (shelfId == "trend") {
             val updated = trendShelf(exclude = currentShelfSongIds + recentRecommendedIds, shuffle = true)
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
         if (shelfId == "popular_hits") {
             val updated = popularHitsShelf(exclude = currentShelfSongIds + recentRecommendedIds, shuffle = true)
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
         if (shelfId == "new_releases") {
             val updated = newReleasesShelf(exclude = currentShelfSongIds + recentRecommendedIds, shuffle = true)
             if (updated != null) {
-                recordRecentRecommended(updated.songs.map { it.videoId })
-                updateCachedFeed(shelfId, updated)
+                val applied = applyShelfRefresh(shelfId, generation, updated)
+                if (applied) {
+                    recordRecentRecommended(updated.songs.map { it.videoId })
+                }
+                return if (applied) updated else null
             }
             return updated
         }
@@ -667,14 +791,32 @@ class HomeRecommendationRepository @Inject constructor(
                 activeShelfSeeds[shelfId] = newSeed
                 recordRecentSeed(newSeed)
             }
-            recordRecentRecommended(updated.songs.map { it.videoId })
-            updateCachedFeed(shelfId, updated)
+            val applied = applyShelfRefresh(shelfId, generation, updated)
+            if (applied) {
+                recordRecentRecommended(updated.songs.map { it.videoId })
+            }
+            return if (applied) updated else null
         }
 
         return updated
     }
 
-    private fun updateCachedFeed(shelfId: String, updated: HomeShelf) {
+    /**
+     * Raf güncellemesini yalnız üretim ([feedGeneration]) bekçisiyle aynıysa uygular:
+     * arada tam yenileme/snapshot yüklemesi olduysa sonuç bayat sayılır ve yazılmaz.
+     */
+    private suspend fun applyShelfRefresh(shelfId: String, generation: Long, updated: HomeShelf): Boolean =
+        refreshMutex.withLock {
+            if (!shouldApplyShelfRefresh(generation, feedGeneration.get())) {
+                false
+            } else {
+                updateCachedFeedLocked(shelfId, updated)
+                true
+            }
+        }
+
+    /** Yalnız [refreshMutex] altında çağrılır. */
+    private fun updateCachedFeedLocked(shelfId: String, updated: HomeShelf) {
         cachedFeed?.let { current ->
             cachedFeed = current.map { if (it.id == shelfId) updated else it }
         }
@@ -866,9 +1008,9 @@ class HomeRecommendationRepository @Inject constructor(
     }
 
     private suspend fun fetchArtistTracks(artistId: String): List<Song> {
-        val cached = artistTracksCache[artistId]
-        if (cached != null && System.currentTimeMillis() - cached.first < ARTIST_TRACKS_TTL_MS) {
-            return cached.second
+        val cached = artistTracksCache.get(artistId)
+        if (cached != null) {
+            return cached
         }
         // NOT: Gecikme bütçesi SEMAFOR DIŞINDA tutulur; sanatçı kapısında beklerken
         // geçen süre de bütçeden düşer, böylece raf yüklemesi 4 sn ile sınırlı kalır.
@@ -881,7 +1023,7 @@ class HomeRecommendationRepository @Inject constructor(
                         ?.filter { it.durationSec == 0L || it.durationSec in 30..900 }
                         .orEmpty()
                     if (songs.isNotEmpty()) {
-                        artistTracksCache[artistId] = System.currentTimeMillis() to songs
+                        artistTracksCache.put(artistId, songs)
                     }
                     songs
                 }
@@ -890,9 +1032,9 @@ class HomeRecommendationRepository @Inject constructor(
     }
 
     private suspend fun fetchRadio(videoId: String): List<Song> {
-        val cached = radioCache[videoId]
-        if (cached != null && System.currentTimeMillis() - cached.first < RADIO_CACHE_TTL_MS) {
-            return cached.second
+        val cached = radioCache.get(videoId)
+        if (cached != null) {
+            return cached
         }
         // NOT: Gecikme bütçesi SEMAFOR DIŞINDA tutulur; radyo kapısında beklerken
         // geçen süre de bütçeden düşer, böylece raf yüklemesi 4 sn ile sınırlı kalır.
@@ -901,7 +1043,7 @@ class HomeRecommendationRepository @Inject constructor(
                 withContext(Dispatchers.IO) {
                     val songs = innertube.radio(videoId).songs
                     if (songs.isNotEmpty()) {
-                        radioCache[videoId] = System.currentTimeMillis() to songs
+                        radioCache.put(videoId, songs)
                     }
                     songs
                 }
@@ -998,7 +1140,10 @@ class HomeRecommendationRepository @Inject constructor(
         exclude: Set<String> = emptySet(),
         shuffle: Boolean = false,
     ): HomeShelf? = withContext(Dispatchers.IO) {
-        val result = runCatching { innertube.browse("FEmusic_explore") }.getOrNull() ?: return@withContext null
+        // WP-09 (sınıf 1): trend rafı opsiyonel kalır; CE yutulup null raf dönülmez.
+        val result = runCatching { innertube.browse("FEmusic_explore") }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull() ?: return@withContext null
         val detail = result as? com.ysiken.music.domain.model.BrowseResult.PlaylistDetail
             ?: return@withContext null
         val allCandidates = detail.songs
@@ -1020,7 +1165,9 @@ class HomeRecommendationRepository @Inject constructor(
         exclude: Set<String> = emptySet(),
         shuffle: Boolean = false,
     ): HomeShelf? = withContext(Dispatchers.IO) {
-        val result = runCatching { innertube.search("Hit Şarkılar") }.getOrNull()
+        val result = runCatching { innertube.search("Hit Şarkılar") }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull()
         val allCandidates = result?.shelves?.flatMap { it.songs }.orEmpty()
             .filter { ShelfAssembler.hasUsableCover(it) }
             .distinctBy { it.videoId }
@@ -1041,7 +1188,9 @@ class HomeRecommendationRepository @Inject constructor(
         exclude: Set<String> = emptySet(),
         shuffle: Boolean = false,
     ): HomeShelf? = withContext(Dispatchers.IO) {
-        val result = runCatching { innertube.search("Yeni Çıkanlar") }.getOrNull()
+        val result = runCatching { innertube.search("Yeni Çıkanlar") }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrNull()
         val allCandidates = result?.shelves?.flatMap { it.songs }.orEmpty()
             .filter { ShelfAssembler.hasUsableCover(it) }
             .distinctBy { it.videoId }
@@ -1059,6 +1208,8 @@ class HomeRecommendationRepository @Inject constructor(
 
     companion object {
         private const val TTL_MS = 3 * 60 * 60 * 1000L
+        const val RADIO_CACHE_MAX_ENTRIES = 64
+        const val ARTIST_TRACKS_CACHE_MAX_ENTRIES = 64
         private const val RADIO_CACHE_TTL_MS = 24 * 60 * 60 * 1000L
         private const val FORGOTTEN_MS = 90L * 24 * 60 * 60 * 1000
         private const val OFFLINE_FORGOTTEN_MS = 14L * 24 * 60 * 60 * 1000

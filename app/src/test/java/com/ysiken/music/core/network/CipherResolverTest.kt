@@ -1,10 +1,15 @@
 package com.ysiken.music.core.network
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class CipherResolverTest {
 
@@ -52,6 +57,30 @@ class CipherResolverTest {
         )
 
         val result = resolver.deobfuscateN("abcdef")
+        // "abcdef" reversed -> "fedcba", slice(2) -> "dcba"
+        assertEquals("dcba", result)
+    }
+
+    @Test
+    fun `deobfuscateN uses playerScriptLoaderOverride without network`() = runBlocking {
+        val resolver = CipherResolver(InnertubeClient(null))
+        var loaderInvoked = false
+        val fakeJs = """
+            var STS=200733;
+            var Xf={pz:function(a,b){a.splice(0,b)},kS:function(a,b){a.reverse()}};
+            Xf=function(a){a=a.split("");Xf.pz(a,3);return a.join("")};
+            var Nf={pz:function(a,b){a.splice(0,b)},kS:function(a,b){a.reverse()}};
+            Nf=function(a){a=a.split("");Nf.kS(a);Nf.pz(a,2);return a.join("")};
+            var z=a.get("n");if(z){a.set("n",Nf(z));}
+        """.trimIndent()
+        resolver.playerScriptLoaderOverride = {
+            loaderInvoked = true
+            "https://music.youtube.com/s/player/test/base.js" to fakeJs.toByteArray(Charsets.UTF_8)
+        }
+
+        val result = resolver.deobfuscateN("abcdef")
+
+        assertTrue(loaderInvoked)
         // "abcdef" reversed -> "fedcba", slice(2) -> "dcba"
         assertEquals("dcba", result)
     }
@@ -173,6 +202,47 @@ class CipherResolverTest {
     }
 
     @Test
+    fun `concurrent deobfuscateN calls download Kotlin fallback JS only once`() = runBlocking {
+        val resolver = CipherResolver(InnertubeClient(null))
+        val downloadCount = AtomicInteger(0)
+        val fakeJs = """
+            var STS=200733;
+            var Xf={pz:function(a,b){a.splice(0,b)},kS:function(a,b){a.reverse()}};
+            Xf=function(a){a=a.split("");Xf.pz(a,3);return a.join("")};
+            var Nf={pz:function(a,b){a.splice(0,b)},kS:function(a,b){a.reverse()}};
+            Nf=function(a){a=a.split("");Nf.kS(a);Nf.pz(a,2);return a.join("")};
+            var z=a.get("n");if(z){a.set("n",Nf(z));}
+        """.trimIndent()
+        // Sayaçlı sahte loader: indirme sürerken bekletir; mutex olmasaydı iki korutin de
+        // burada sayacı artırırdı. Mutex + kilit sonrası çift-kontrol tek indirme bırakır.
+        resolver.fallbackJsLoaderOverride = { requestedUrl ->
+            assertEquals("https://music.youtube.com/s/player/test/base.js", requestedUrl)
+            downloadCount.incrementAndGet()
+            delay(200)
+            fakeJs.toByteArray(Charsets.UTF_8)
+        }
+        // Native başarısı sonrası durum: ops/nOps boş, fallbackJsUrl dolu.
+        resolver.setCachedPlayerScriptForTesting(
+            sts = 200733,
+            ops = emptyList(),
+            nOps = emptyList(),
+            nativePtr = 0L,
+            fallbackJsUrl = "https://music.youtube.com/s/player/test/base.js",
+        )
+
+        val results = listOf(
+            async { resolver.deobfuscateN("abcdef") },
+            async { resolver.deobfuscateN("abcdef") },
+        ).awaitAll()
+
+        assertEquals(1, downloadCount.get())
+        // "abcdef" reversed -> "fedcba", slice(2) -> "dcba"
+        assertEquals(listOf("dcba", "dcba"), results)
+        assertTrue(resolver.cached.get()?.fallbackJsUrl == null)
+        assertTrue(resolver.cached.get()?.nOps?.isNotEmpty() == true)
+    }
+
+    @Test
     fun `decipher ignores out-of-bounds Op Slice without throwing`() = runBlocking {
         val resolver = CipherResolver(InnertubeClient(null))
         resolver.setCachedPlayerScriptForTesting(
@@ -183,5 +253,85 @@ class CipherResolverTest {
 
         val result = resolver.decipher("s=ab&url=https%3A%2F%2Fexample.com%2Fvideoplayback")
         assertEquals("https://example.com/videoplayback&sig=ba", result)
+    }
+
+    @Test
+    fun `native parse is attempted before Kotlin fallback extraction`() {
+        val source = cipherResolverSource()
+        val nativeIndex = source.indexOf("NativeBridge.parseCipherScript")
+        val fallbackStsIndex = source.indexOf("val fallbackSts =")
+        val fallbackOpsIndex = source.indexOf("val fallbackOps = extractOps(baseJs)")
+
+        assertTrue("NativeBridge.parseCipherScript bulunamadı", nativeIndex >= 0)
+        assertTrue("val fallbackSts = bulunamadı", fallbackStsIndex >= 0)
+        assertTrue("val fallbackOps = extractOps(baseJs) bulunamadı", fallbackOpsIndex >= 0)
+        assertTrue(
+            "Native parse, Kotlin fallbackSts hesabından önce denenmelidir",
+            nativeIndex < fallbackStsIndex,
+        )
+        assertTrue(
+            "Native parse, Kotlin fallbackOps hesabından önce denenmelidir",
+            nativeIndex < fallbackOpsIndex,
+        )
+    }
+
+    @Test
+    fun `native success uses positive native sts and STS_REGEX fallback only when native sts is not positive`() {
+        val source = cipherResolverSource()
+        val ptrIndex = source.indexOf("if (ptr != 0L)")
+        val nativeStsIndex = source.indexOf("if (nativeSts > 0)", ptrIndex)
+        val fallbackIndex = source.indexOf("val fallbackSts =", ptrIndex)
+        val stsRegexIndex = source.indexOf("STS_REGEX.findAll(jsBytes.toString(Charsets.UTF_8))", ptrIndex)
+        val returnIndex = source.indexOf(
+            "return@runCatching PlayerScript(sts, emptyList(), emptyList(), nativePtr = ptr, fallbackJsUrl = jsUrl)",
+            ptrIndex,
+        )
+
+        assertTrue("if (ptr != 0L) bulunamadı", ptrIndex >= 0)
+        assertTrue("if (nativeSts > 0) bulunamadı", nativeStsIndex >= 0)
+        assertTrue("val fallbackSts = bulunamadı", fallbackIndex >= 0)
+        assertTrue("STS_REGEX fallback taraması bulunamadı", stsRegexIndex >= 0)
+        assertTrue("native başarı dönüşü bulunamadı", returnIndex >= 0)
+        assertTrue(
+            "Native sts pozitif yolu, STS_REGEX fallback'inden önce olmalıdır",
+            ptrIndex < nativeStsIndex && nativeStsIndex < stsRegexIndex,
+        )
+        assertTrue(
+            "STS_REGEX fallback'i, native başarı dönüşünden önce aynı dalda olmalıdır",
+            stsRegexIndex < returnIndex && fallbackIndex < returnIndex,
+        )
+
+        val nativeBranch = source.substring(ptrIndex, returnIndex)
+        assertTrue(
+            "Native başarı dalında baseJs tutulmamalıdır",
+            !nativeBranch.contains("val baseJs"),
+        )
+        assertTrue(
+            "Native başarı dalında extractOps çalıştırılmamalıdır",
+            !nativeBranch.contains("extractOps"),
+        )
+        assertTrue(
+            "Native başarı dalında extractNOps çalıştırılmamalıdır",
+            !nativeBranch.contains("extractNOps"),
+        )
+
+        val positiveBranch = source.substring(nativeStsIndex, source.indexOf("} else {", nativeStsIndex))
+        assertTrue(
+            "Native sts pozitifse native değer kullanılmalıdır",
+            positiveBranch.contains("nativeSts"),
+        )
+    }
+
+    private fun cipherResolverSource(): String {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        while (dir != null) {
+            val candidates = listOf(
+                File(dir, "app/src/main/java/com/ysiken/music/core/network/CipherResolver.kt"),
+                File(dir, "src/main/java/com/ysiken/music/core/network/CipherResolver.kt"),
+            )
+            candidates.firstOrNull { it.isFile }?.let { return it.readText() }
+            dir = dir.parentFile
+        }
+        error("CipherResolver.kt bulunamadı; user.dir=${System.getProperty("user.dir")}")
     }
 }

@@ -5,6 +5,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+/**
+ * Kuyruk sayfası domain tipidir; parser bu tipi üretir (domain → network
+ * bağımlılığı yok). Dosya düzeyi alias, eski `parser.QueuePage` adını da
+ * aynı domain tipine çözer; `NextParser` iç sınıfı artık yoktur.
+ */
+typealias QueuePage = com.ysiken.music.domain.model.QueuePage
+
 object NextParser {
 
     fun parseQueue(response: JsonObject): QueuePage {
@@ -98,6 +105,4 @@ object NextParser {
         }
         return null
     }
-
-    data class QueuePage(val songs: List<Song>, val continuation: String?)
 }

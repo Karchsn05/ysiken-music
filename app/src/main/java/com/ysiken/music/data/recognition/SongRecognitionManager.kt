@@ -12,6 +12,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import com.ysiken.music.core.network.InnertubeClient
 import com.ysiken.music.data.recognition.shazam.ShazamFingerprint
+import com.ysiken.music.data.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -38,13 +39,40 @@ import javax.inject.Singleton
  * Eski Google Cloud Speech-to-Text transkript yolu KALDIRILDI (kullanıcı kararı
  * 2026-10-05): transkript yolu söylenen sözü arıyordu, bu yol ÇALAN şarkıyı
  * tanır. Sunucuya yalnızca birkaç KB'lık ses imzası gider, sesin kendisi değil.
+ *
+ * RIZA KAPISI: Ses imzası amp.shazam.com'a ağ ile gönderilir; açık kullanıcı
+ * rızası (SettingsRepository.shazamConsent, varsayılan KAPALI) olmadan
+ * [recognize] istemciye hiç gitmez ve kayıt aşamasında bile gönderim noktası
+ * ([tryRecognizeBytes]) aynı kapıyı ikinci kez uygular.
  */
 @Singleton
 class SongRecognitionManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val innertubeClient: InnertubeClient,
     private val shazamClient: ShazamRecognitionClient,
+    private val settingsRepository: SettingsRepository,
 ) {
+
+    /**
+     * Birim testleri için ağ istemcisi dikişi (mevcut `internal var` test
+     * dikişi desenine uyumlu): null ise gerçek [ShazamRecognitionClient]
+     * çağrılır; testler sayan sahte bir lambda vererek rıza kapısının
+     * istemciye hiç gidilmediğini doğrular. Üretimde her zaman null'dır.
+     */
+    internal var shazamRecognizerOverride:
+        (suspend (signatureUri: String, sampleMs: Long) -> Result<RecognizedTrack>)? = null
+
+    /**
+     * Shazam ağ rızası kapısı: rıza yoksa kullanıcıya gösterilebilir
+     * [SongRecognitionException] döner; rıza varsa null (yol açık).
+     */
+    internal fun shazamConsentGateError(): SongRecognitionException? =
+        if (settingsRepository.settings.value.shazamConsent) {
+            null
+        } else {
+            SongRecognitionException(Errors.CONSENT_REQUIRED)
+        }
+
     @Volatile
     private var cancelled: Boolean = false
     private val activeRecorder = ActiveCaptureResource<AudioRecord>(::releaseAudioRecord)
@@ -68,8 +96,12 @@ class SongRecognitionManager @Inject constructor(
      *
      * [preferHeadphoneCapture]: true ise kulaklık içi ses yakalama (AudioPlaybackCapture)
      * için MediaProjection'ın hazır olmasını bekler; false ise doğrudan ortam mikrofonu dinlenir.
+     *
+     * Shazam rızası yoksa ([SettingsRepository] `shazamConsent == false`) kayıt
+     * başlatılmadan, ağ istemcisine hiç gidilmeden rıza hatasıyla dönülür.
      */
     suspend fun recognize(preferHeadphoneCapture: Boolean = false): Result<RecognizedTrack> {
+        shazamConsentGateError()?.let { return Result.failure(it) }
         return withContext(Dispatchers.IO) {
           activeRecorder.reset()
           cancelled = false
@@ -395,7 +427,10 @@ class SongRecognitionManager @Inject constructor(
         runCatching { record.release() }
     }
 
-    private suspend fun tryRecognizeBytes(pcm: ByteArray): RecognizedTrack? {
+    internal suspend fun tryRecognizeBytes(pcm: ByteArray): RecognizedTrack? {
+        // Gönderim noktası kapısı: rıza kayıt sırasında geri alınmış olsa bile
+        // amp.shazam.com çağrısı rızasız yapılamaz.
+        shazamConsentGateError()?.let { throw it }
         val recordEndTime = android.os.SystemClock.uptimeMillis()
         val rawSamples = ShortArray(pcm.size / 2)
         ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(rawSamples)
@@ -403,7 +438,8 @@ class SongRecognitionManager @Inject constructor(
         val sampleMs = normalizedSamples.size * 1000L / ShazamFingerprint.SAMPLE_RATE_HZ
         android.util.Log.d("SongRecognition", "tryRecognizeBytes: sampleMs=$sampleMs, rawSamples=${rawSamples.size}")
         val uri = ShazamFingerprint.generateUri(normalizedSamples)
-        val result = shazamClient.recognize(uri, sampleMs)
+        val result = shazamRecognizerOverride?.invoke(uri, sampleMs)
+            ?: shazamClient.recognize(uri, sampleMs)
         return result.getOrNull()?.let { track ->
             track.copy(
                 // Shazam's match offset is already the matched position in the song,
@@ -442,6 +478,9 @@ class SongRecognitionManager @Inject constructor(
                 withTimeoutOrNull(timeoutMs) {
                     _projectionFlow.first { it != null }
                 }
+            // WP-09 (sınıf 1): gerçek iptal yutulmaz; zaman aşımı/diğer hatalarda mevcut projeksiyon fallback'i korunur.
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Throwable) {
                 activeMediaProjection
             }
@@ -523,6 +562,7 @@ internal object Errors {
     const val SERVER = "Shazam servisi şu an yanıt vermiyor"
     const val NETWORK = "Ağ hatası — internet bağlantını kontrol et"
     const val FAILED = "Tanıma başarısız — tekrar dene"
+    const val CONSENT_REQUIRED = "Shazam'a ses imzası gönderme izni kapalı — önce Ayarlar'dan izin ver"
 }
 
 /**

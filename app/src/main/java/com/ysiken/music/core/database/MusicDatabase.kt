@@ -34,6 +34,12 @@ abstract class MusicDatabase : RoomDatabase() {
     abstract fun downloadQueueDao(): DownloadQueueDao
 
     companion object {
+        const val DATABASE_NAME = "ysiken_music.db"
+
+        // @Database(version = 16) ile birlikte artırılmalıdır; BackupRepository
+        // içe aktarımda şema sürümü uyumunu bu sabitle doğrular.
+        const val SCHEMA_VERSION = 16
+
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE songs ADD COLUMN thumbnailHigh TEXT")
@@ -247,18 +253,30 @@ abstract class MusicDatabase : RoomDatabase() {
         }
 
         fun build(context: Context): MusicDatabase =
-            Room.databaseBuilder(context, MusicDatabase::class.java, "ysiken_music.db")
+            Room.databaseBuilder(context, MusicDatabase::class.java, DATABASE_NAME)
                 .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                 .openHelperFactory { configuration ->
                     val wrappedCallback = object : SupportSQLiteOpenHelper.Callback(configuration.callback.version) {
                         override fun onConfigure(db: SupportSQLiteDatabase) {
                             configuration.callback.onConfigure(db)
                             // ADIM 5: BaÄŸlantÄ± baÅŸÄ±na SQLite PRAGMA enjeksiyonu (her connection pool kanalÄ± iÃ§in)
-                            runCatching { db.execSQL("PRAGMA foreign_keys = ON;") }
+                            // WP-09 (sınıf 2): foreign_keys sessizce yutulmaz — kapalıyken
+                            // bütünlük sessizce bozulur; hata loglanıp DB açılışı durdurulur.
+                            // Performans PRAGMA'ları aşağıda loglanarak yutulmaya devam eder.
+                            try {
+                                db.execSQL("PRAGMA foreign_keys = ON;")
+                            } catch (t: Throwable) {
+                                android.util.Log.e("MusicDatabase", "PRAGMA foreign_keys etkinleştirilemedi", t)
+                                throw t
+                            }
                             runCatching { db.execSQL("PRAGMA synchronous = NORMAL;") }
+                                .onFailure { android.util.Log.w("MusicDatabase", "PRAGMA synchronous ayarlanamadı", it) }
                             runCatching { db.execSQL("PRAGMA temp_store = MEMORY;") }
+                                .onFailure { android.util.Log.w("MusicDatabase", "PRAGMA temp_store ayarlanamadı", it) }
                             runCatching { db.execSQL("PRAGMA cache_size = -8000;") }
+                                .onFailure { android.util.Log.w("MusicDatabase", "PRAGMA cache_size ayarlanamadı", it) }
                             runCatching { db.query("PRAGMA wal_autocheckpoint = 1000").close() } // FIX-4/3: 200->1000 (~4 MB, IO spike azaltma)
+                                .onFailure { android.util.Log.w("MusicDatabase", "PRAGMA wal_autocheckpoint ayarlanamadı", it) }
                         }
 
                         override fun onCreate(db: SupportSQLiteDatabase) {
@@ -279,18 +297,15 @@ abstract class MusicDatabase : RoomDatabase() {
                             } catch (e: IllegalStateException) {
                                 val msg = e.message.orEmpty()
                                 if (msg.contains("Room cannot verify the data integrity")) {
-                                    val match = Regex("Expected identity hash: ([a-f0-9]+)").find(msg)
-                                    val expectedHash = match?.groupValues?.get(1)
-                                    if (!expectedHash.isNullOrBlank()) {
-                                        android.util.Log.w("MusicDatabase", "Self-healing Room identity hash mismatch; applying expected hash: $expectedHash")
-                                        db.execSQL("INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$expectedHash')")
-                                        configuration.callback.onOpen(db)
-                                    } else {
-                                        throw e
-                                    }
-                                } else {
-                                    throw e
+                                    android.util.Log.e(
+                                        "MusicDatabase",
+                                        "Room data integrity check failed: stored identity hash does not match the expected schema hash. " +
+                                            "The database file is corrupt or was tampered with; refusing to overwrite the stored hash. $msg",
+                                        e,
+                                    )
+                                    throw DatabaseIntegrityException(msg, e)
                                 }
+                                throw e
                             }
                         }
 
@@ -366,3 +381,9 @@ abstract class MusicDatabase : RoomDatabase() {
                 .build()
     }
 }
+
+/**
+ * Room şema kimlik hash'i uyuşmazlığında fırlatılır: kayıtlı hash sessizce
+ * üzerine yazılmaz; bütünlük hatası açık teşhisle yukarı taşınır.
+ */
+class DatabaseIntegrityException(message: String, cause: Throwable) : IllegalStateException(message, cause)

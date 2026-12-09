@@ -8,6 +8,7 @@ import com.ysiken.music.core.common.toImmutableList
 import com.ysiken.music.core.common.toImmutableSet
 import com.ysiken.music.core.common.emptyImmutableList
 import com.ysiken.music.core.common.emptyImmutableSet
+import com.ysiken.music.core.common.LyricsSyncController
 import com.ysiken.music.core.player.toSong
 import com.ysiken.music.core.player.TechnicalTrackInfo
 import com.ysiken.music.ui.components.OptionsSheet
@@ -1945,14 +1946,21 @@ private fun LyricsLinesList(
     // §7: basePos/baseAt Snapshot state yerine düz referans olarak tutulur ki
     // 500ms'lik positionMs akışı gereksiz Snapshot invalidation / recomposition tetiklemesin.
     // DEVIR 28: +250ms lookahead ofseti ile ses/vokal başlangıcıyla tam senkronizasyon.
-    val lyricsSyncLookaheadMs = 250L + lyricsOffsetMs
+    val lineTimesMs = remember(lyrics) { lyrics.lines.map { it.timeMs } }
     val baseTiming = remember(lyrics) { LongArray(2) } // [0] = basePos, [1] = baseAt
     val seekSignal = remember(lyrics) { Channel<Unit>(Channel.CONFLATED) }
     LaunchedEffect(lyrics) {
         positionFlow.collect { pos ->
             baseTiming[0] = pos
             baseTiming[1] = android.os.SystemClock.uptimeMillis()
-            val idx = lyrics.activeLineIndex(pos + lyricsSyncLookaheadMs)
+            val idx = LyricsSyncController.lineIndexAt(
+                lineTimesMs,
+                LyricsSyncController.effectivePosition(
+                    pos,
+                    LyricsSyncController.DEFAULT_OFFSET_MS,
+                    lyricsOffsetMs,
+                ),
+            )
             if (idx != rawActiveIndex) rawActiveIndex = idx
             seekSignal.trySend(Unit)
         }
@@ -1977,38 +1985,43 @@ private fun LyricsLinesList(
                 continue
             }
 
-            val currentPos = baseTiming[0] + (now - baseAt)
-            val effectivePos = currentPos + lyricsSyncLookaheadMs
+            val currentPos = LyricsSyncController.extrapolate(baseTiming[0], baseAt, now)
+            val effectivePos = LyricsSyncController.effectivePosition(
+                currentPos,
+                LyricsSyncController.DEFAULT_OFFSET_MS,
+                lyricsOffsetMs,
+            )
 
             val currIdx = rawActiveIndex
             // Güvenlik doğrulaması: Pozisyon mevcut satırın gerisine düştüyse (seek geri)
-            val currentLineStart = if (currIdx in lyrics.lines.indices) lyrics.lines[currIdx].timeMs else 0L
+            val currentLineStart = if (currIdx in lineTimesMs.indices) lineTimesMs[currIdx] else 0L
             if (currIdx >= 0 && effectivePos < currentLineStart) {
-                val idx = lyrics.activeLineIndex(effectivePos)
+                val idx = LyricsSyncController.lineIndexAt(lineTimesMs, effectivePos)
                 if (idx != rawActiveIndex) rawActiveIndex = idx
             }
 
             // Bir sonraki satırın başlangıç zamanını bul
             val nextIdx = if (rawActiveIndex < 0) 0 else rawActiveIndex + 1
-            if (nextIdx in lyrics.lines.indices) {
-                val nextStartMs = lyrics.lines[nextIdx].timeMs
-                val remainingMs = nextStartMs - effectivePos
-                if (remainingMs <= 0L) {
-                    // Satır geçiş eşiğine ulaşıldı: Doğrudan veya activeLineIndex ile güncelle
-                    val idx = lyrics.activeLineIndex(effectivePos)
-                    rawActiveIndex = if (idx >= nextIdx) idx else nextIdx
-                } else if (remainingMs <= 16L) {
-                    // Geçiş eşiğine çok yaklaşıldı (son 16ms): kare zamanlaması için withFrameNanos ile tam eşikte tetikle
-                    androidx.compose.runtime.withFrameNanos { }
-                } else {
-                    // Satır arası süre genelde 2-5 saniyedir: Maksimum 100ms veya kalan süre kadar dinlen
-                    // (100ms cap ve seekSignal sayesinde seek anında yakalanır, CPU %2 altında kalır)
-                    val delayMs = minOf(remainingMs - 8L, 100L).coerceAtLeast(8L)
-                    withTimeoutOrNull(delayMs) { seekSignal.receive() }
-                }
-            } else {
+            val remainingMs = LyricsSyncController.nextLineRemainingMs(
+                lineTimesMs,
+                rawActiveIndex,
+                effectivePos,
+            )
+            if (remainingMs == null) {
                 // Son satıra ulaşıldı: Şarkı sonuna kadar veya seek yapılana kadar dinlen
                 withTimeoutOrNull(500L) { seekSignal.receive() }
+            } else if (remainingMs <= 0L) {
+                // Satır geçiş eşiğine ulaşıldı: Doğrudan veya lineIndexAt ile güncelle
+                val idx = LyricsSyncController.lineIndexAt(lineTimesMs, effectivePos)
+                rawActiveIndex = if (idx >= nextIdx) idx else nextIdx
+            } else if (remainingMs <= 16L) {
+                // Geçiş eşiğine çok yaklaşıldı (son 16ms): kare zamanlaması için withFrameNanos ile tam eşikte tetikle
+                androidx.compose.runtime.withFrameNanos { }
+            } else {
+                // Satır arası süre genelde 2-5 saniyedir: Maksimum 100ms veya kalan süre kadar dinlen
+                // (100ms cap ve seekSignal sayesinde seek anında yakalanır, CPU %2 altında kalır)
+                val delayMs = LyricsSyncController.idleDelayMs(remainingMs)
+                withTimeoutOrNull(delayMs) { seekSignal.receive() }
             }
         }
     }

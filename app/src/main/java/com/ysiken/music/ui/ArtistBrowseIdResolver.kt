@@ -3,6 +3,7 @@ package com.ysiken.music.ui
 import com.ysiken.music.domain.model.Artist
 import com.ysiken.music.domain.model.SearchResult
 import com.ysiken.music.domain.model.Shelf
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /** YT Music sanatçı filtresi (SearchFilter.ARTISTS) — arama parametresi. */
@@ -61,6 +62,7 @@ internal suspend fun resolveArtistBrowseIdFromSearch(
     search: suspend (query: String) -> Result<SearchResult>,
 ): String? {
     val fromFiltered = searchFiltered(searchTarget, ARTIST_SEARCH_FILTER_PARAMS)
+        .onFailure { if (it is CancellationException) throw it } // WP-09 S1: Result içindeki iptal de yutulmaz
         .getOrNull()
         ?.artists
         ?.firstOrNull()
@@ -68,6 +70,7 @@ internal suspend fun resolveArtistBrowseIdFromSearch(
     if (!fromFiltered.isNullOrBlank()) return fromFiltered
 
     val artists: List<Artist> = search(searchTarget)
+        .onFailure { if (it is CancellationException) throw it } // WP-09 S1: Result içindeki iptal de yutulmaz
         .getOrNull()
         ?.shelves
         ?.flatMap { it.artists }

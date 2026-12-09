@@ -56,7 +56,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.hilt.navigation.compose.hiltViewModel
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ysiken.music.data.auth.YouTubeAuthState
 import com.ysiken.music.data.auth.YouTubeCookie
@@ -64,6 +67,8 @@ import com.ysiken.music.data.jam.JamController
 import com.ysiken.music.ui.components.GlassCard
 import com.ysiken.music.ui.components.GlassCircleButton
 import com.ysiken.music.ui.components.GlassDialog
+import com.ysiken.music.ui.components.GlassDialogHeader
+import com.ysiken.music.ui.components.GlassDialogPanel
 import com.ysiken.music.ui.components.GlassHeaderCapsule
 import com.ysiken.music.ui.components.GlassPill
 import com.ysiken.music.ui.components.GlassTextField
@@ -126,6 +131,10 @@ fun SettingsScreen(
     // Faz 5b — eşitleme yalnız bu onay penceresi açılıp kullanıcı "Başlat"
     // dedikten sonra çalışır. Oturum açmak / ekranı açmak tetiklemez.
     var showSyncDialog by rememberSaveable { mutableStateOf(false) }
+
+    // WP-06 — Shazam rıza diyaloğu: yalnız anahtarı AÇMA denemesinde açılır;
+    // "Vazgeç"te tercih yazılmaz (anahtar kapalı kalır).
+    var showShazamConsentDialog by rememberSaveable { mutableStateOf(false) }
     val syncRunning = syncUiState is SyncUiState.Running
     val youTubeSignedIn = youTubeAuthState as? YouTubeAuthState.SignedIn
     val youTubeSigningIn = youTubeAuthState is YouTubeAuthState.SigningIn
@@ -137,6 +146,62 @@ fun SettingsScreen(
         artistCount = settings.lastSyncArtistCount,
         partial = settings.lastSyncPartial,
     )
+
+    // --- Veri yedeği: SAF dosya seçimi + ViewModel güdümlü sonuç akışı ---
+    val backupInProgress by viewModel.backupInProgress.collectAsStateWithLifecycle()
+    val backupMessage by viewModel.backupMessage.collectAsStateWithLifecycle()
+    val restoreConfirmPending by viewModel.restoreConfirmPending.collectAsStateWithLifecycle()
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        // Seçim yalnız onay diyaloğunu açar; import onaydan sonra çalışır.
+        if (uri != null) viewModel.requestRestoreConfirmation(uri)
+    }
+
+    LaunchedEffect(backupMessage) {
+        val message = backupMessage ?: return@LaunchedEffect
+        val text = when (message.kind) {
+            BackupMessageKind.ExportSuccess -> context.getString(
+                R.string.backup_export_success_fmt,
+                message.detail.orEmpty(),
+            )
+            BackupMessageKind.RestoreSuccess -> context.getString(
+                if (message.requiresRestart) {
+                    R.string.backup_restore_success_restart
+                } else {
+                    R.string.backup_restore_success
+                },
+            )
+            BackupMessageKind.RestoreRejected -> context.getString(
+                R.string.backup_restore_rejected_fmt,
+                message.detail.orEmpty(),
+            )
+            BackupMessageKind.Failure -> {
+                if (message.detail.isNullOrBlank()) {
+                    context.getString(R.string.backup_failed_generic)
+                } else {
+                    context.getString(R.string.backup_failed_fmt, message.detail)
+                }
+            }
+        }
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        if (message.kind == BackupMessageKind.RestoreSuccess && message.requiresRestart) {
+            // Toast'ın görünmesi için kısa süre; ardından uygulama yeniden başlar.
+            // Reddedilen yedek ve hatalar buraya girmez (yeniden başlatma YOK).
+            delay(900)
+            if (!restartApplicationAfterRestore(context)) {
+                viewModel.consumeBackupMessage()
+            }
+        } else {
+            viewModel.consumeBackupMessage()
+        }
+    }
 
     LaunchedEffect(syncUiState) {
         when (val state = syncUiState) {
@@ -367,6 +432,22 @@ fun SettingsScreen(
                 },
             )
 
+            // WP-06 — Shazam ile tanıma izni (varsayılan KAPALI): anahtarı
+            // açma denemesi ÖNCE açık rıza diyaloğunu ister; parmak izi ve
+            // saat diliminin amp.shazam.com'a gittiği, konumun gitmediği
+            // diyologda yazılır. "Kabul et" ayarı yazar, "Vazgeç" yazmaz.
+            SettingSwitchRow(
+                title = stringResource(R.string.shazam_consent_title),
+                subtitle = stringResource(R.string.shazam_consent_subtitle),
+                checked = settings.shazamConsent,
+                onCheckedChange = { enabled ->
+                    when (shazamConsentToggle(enabled)) {
+                        ShazamConsentToggle.ShowConsentDialog -> showShazamConsentDialog = true
+                        ShazamConsentToggle.ApplyDisabled -> viewModel.setShazamConsent(false)
+                    }
+                },
+            )
+
             // --- Görev K: Yüzen Tanıma (Shazam tarzı baloncuk) ---
             // İzin satırı: SYSTEM_ALERT_WINDOW durumu; "İzin Ver" tuşu sistem
             // overlay ayar ekranına götürür (dönüşte ON_RESUME'da tazelenir).
@@ -541,6 +622,45 @@ fun SettingsScreen(
                 onClick = onOpenCache,
             )
 
+            SectionHeader(stringResource(R.string.backup_section_title))
+
+            SettingRow(
+                title = stringResource(R.string.backup_export_title),
+                subtitle = stringResource(R.string.backup_export_subtitle),
+                trailing = {
+                    if (backupInProgress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        TextButton(
+                            enabled = !backupInProgress,
+                            onClick = {
+                                exportBackupLauncher.launch(suggestedBackupFileName())
+                            },
+                        ) {
+                            Text(stringResource(R.string.backup_export_action))
+                        }
+                    }
+                },
+            )
+            SettingRow(
+                title = stringResource(R.string.backup_restore_title),
+                subtitle = stringResource(R.string.backup_restore_subtitle),
+                trailing = {
+                    TextButton(
+                        enabled = !backupInProgress,
+                        onClick = {
+                            restoreBackupLauncher.launch(arrayOf("application/zip"))
+                        },
+                    ) {
+                        Text(stringResource(R.string.backup_restore_action))
+                    }
+                },
+            )
+
             SectionHeader("Ağ Yapılandırması")
 
             val innertubeResolution by viewModel.innertubeResolution.collectAsStateWithLifecycle()
@@ -584,7 +704,7 @@ fun SettingsScreen(
                 subtitle = updateSection.versionSubtitle,
                 onClick = {
                     if (updateSection.performsUpdateCheckOnClick) {
-                        viewModel.checkForUpdates(manual = true)
+                        viewModel.onUpdateRowClick()
                     } else {
                         // Play kurulumu: tıklama AĞ ÇAĞRISI YAPMAZ.
                         Toast.makeText(
@@ -595,14 +715,32 @@ fun SettingsScreen(
                     }
                 },
                 trailing = {
-                    if (updateSection.performsUpdateCheckOnClick &&
-                        updateUiState is UpdateUiState.Checking
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                    if (updateSection.performsUpdateCheckOnClick) {
+                        when (val currentUpdateState = updateUiState) {
+                            is UpdateUiState.Checking, is UpdateUiState.Downloading -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            is UpdateUiState.Error -> {
+                                val releaseUrl = currentUpdateState.releaseUrl
+                                if (!releaseUrl.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            runCatching { context.startActivity(intent) }
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.update_download_action_github))
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
                     }
                 },
             )
@@ -675,13 +813,18 @@ fun SettingsScreen(
             onDismiss = viewModel::dismissUpdateDialog,
             onIgnore = viewModel::ignoreUpdate,
             onStartDownload = { url, fileName ->
-                val downloadId = viewModel.startDownload(url, fileName)
+                val started = viewModel.startDownload(
+                    downloadUrl = url,
+                    fileName = fileName,
+                    expectedSha256 = info.assetDigest,
+                    releaseUrl = info.releaseUrl,
+                )
                 android.widget.Toast.makeText(
                     context,
-                    if (downloadId == -1L) {
-                        "Kurulum izni gerekli: açılan ayarda izin verip tekrar dene"
-                    } else {
+                    if (started) {
                         "İndirme başlatıldı; bitince kurulum ekranı açılacak: $fileName"
+                    } else {
+                        "Kurulum izni gerekli: açılan ayarda izin verip tekrar dene"
                     },
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
@@ -689,8 +832,135 @@ fun SettingsScreen(
         )
     }
 
+    // WP-06 — Shazam rıza diyaloğu: onay yalnız "Kabul et"te yazılır;
+    // "Vazgeç"/dış dokunma tercihi yazmaz, anahtar kapalı kalır.
+    if (showShazamConsentDialog) {
+        ShazamConsentDialog(
+            onDismiss = { showShazamConsentDialog = false },
+            onAccept = {
+                viewModel.setShazamConsent(true)
+                showShazamConsentDialog = false
+            },
+        )
+    }
+
+    // Veri yedeği geri yükleme — yıkıcı onay: seçim tek başına import
+    // çalıştırmaz; yalnız "Geri Yükle" onayı ViewModel'de import başlatır.
+    if (restoreConfirmPending) {
+        RestoreConfirmDialog(
+            onDismiss = viewModel::cancelRestoreConfirmation,
+            onConfirm = viewModel::confirmRestore,
+        )
+    }
+
     // Google Cloud transkript yolu kaldırıldı (2026-10-05): tanıma artık
-    // anahtarsız Shazam parmak izi protokolüyle çalışır, Ayarlar gerekmez.
+    // anahtarsız Shazam parmak izi protokolüyle çalışır; WP-06 ile yalnız
+    // yukarıdaki rıza anahtarı Ayarlar tarafında yapılandırılır.
+}
+
+/**
+ * WP-06 — açık rıza diyaloğu: parmak izi + saat diliminin amp.shazam.com'a
+ * gönderildiği, konumun gönderilmediği açıkça yazılır. "Vazgeç" hiçbir
+ * ayar yazmaz.
+ */
+@Composable
+private fun ShazamConsentDialog(
+    onDismiss: () -> Unit,
+    onAccept: () -> Unit,
+) {
+    GlassDialog(onDismiss = onDismiss) { requestClose ->
+        GlassDialogPanel(
+            modifier = Modifier
+                .padding(horizontal = 18.dp)
+                .widthIn(max = 440.dp)
+                .fillMaxWidth(),
+        ) {
+            GlassDialogHeader(
+                title = stringResource(R.string.shazam_consent_dialog_title),
+                onClose = requestClose,
+            )
+
+            Text(
+                text = stringResource(R.string.shazam_consent_dialog_body),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                color = Color.White.copy(alpha = 0.70f),
+                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                TextButton(onClick = requestClose) {
+                    Text(stringResource(R.string.shazam_consent_decline))
+                }
+                TextButton(
+                    onClick = {
+                        onAccept()
+                        requestClose()
+                    },
+                ) {
+                    Text(stringResource(R.string.shazam_consent_accept))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Yıkıcı geri yükleme onayı: mevcut verilerin yedekle DEĞİŞTİRİLECEĞİ ve
+ * uygulamanın yeniden başlatılacağı açıkça yazılır. "Vazgeç" hiçbir import
+ * çalıştırmaz; "Geri Yükle" tek onay yoludur.
+ */
+@Composable
+private fun RestoreConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    GlassDialog(onDismiss = onDismiss) { requestClose ->
+        GlassDialogPanel(
+            modifier = Modifier
+                .padding(horizontal = 18.dp)
+                .widthIn(max = 440.dp)
+                .fillMaxWidth(),
+        ) {
+            GlassDialogHeader(
+                title = stringResource(R.string.backup_restore_confirm_title),
+                onClose = requestClose,
+            )
+
+            Text(
+                text = stringResource(R.string.backup_restore_confirm_body),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                color = Color.White.copy(alpha = 0.70f),
+                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            ) {
+                TextButton(onClick = requestClose) {
+                    Text(stringResource(R.string.backup_restore_confirm_cancel))
+                }
+                TextButton(
+                    onClick = {
+                        onConfirm()
+                        requestClose()
+                    },
+                ) {
+                    Text(
+                        stringResource(R.string.backup_restore_action),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Bölüm başlığı — TEK TİP: küçük, soluk, uppercase. Aksan renk YOK. */
@@ -977,4 +1247,21 @@ private fun JamSection(viewModel: SettingsViewModel) {
  */
 private fun clearYouTubeWebCookies() {
     com.ysiken.music.data.auth.clearYouTubeWebCookies()
+}
+
+/**
+ * Geri yükleme sonrası uygulamayı yeniden başlatır: launch intent'in
+ * component'inden restart task'i kurulur, yeni görev başlatılır ve bu
+ * süreç sonlandırılır. Başlatılacak intent bulunamazsa süreç KAPATILMAZ
+ * (`false` döner; ekran mesajı tüketir).
+ */
+private fun restartApplicationAfterRestore(context: android.content.Context): Boolean {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        ?: return false
+    val component = launchIntent.component ?: return false
+    val restartIntent = Intent.makeRestartActivityTask(component).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    }
+    context.startActivity(restartIntent)
+    kotlin.system.exitProcess(0)
 }

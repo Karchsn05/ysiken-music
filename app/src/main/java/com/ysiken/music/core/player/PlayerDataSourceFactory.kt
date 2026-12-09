@@ -15,6 +15,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import com.ysiken.music.domain.model.PlayerStream
 import com.ysiken.music.domain.repository.MusicRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
@@ -399,8 +400,11 @@ class PlayerDataSourceFactory @Inject constructor(
             val cacheKey = "${if (wantVideo) "v" else "a"}:$videoId:$qualityPref"
             val stream = streamCache.get(cacheKey) {
                 val result = musicRepository.resolveStream(videoId, wantVideo, audioQuality = quality)
+                // WP-09: CancellationException Result içindeyse IOException'a çevrilerek yutulmaz.
+                val failure = result.exceptionOrNull()
+                if (failure is CancellationException) throw failure
                 result.getOrNull()
-                    ?: throw IOException(result.exceptionOrNull()?.message ?: "Akış çözümlenemedi")
+                    ?: throw IOException(failure?.message ?: "Akış çözümlenemedi")
             }
             // FIX-4/2: loudnessDb varsa PlaybackService'e bildir (applyLoudness() tetiklensin)
             if (stream.loudnessDb != null) {

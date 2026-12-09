@@ -252,4 +252,121 @@ class EqualizerAudioProcessorTest {
         processor.reset()
         assertFalse(processor.isActive)
     }
+
+    private fun feedConstant16Bit(
+        processor: EqualizerAudioProcessor,
+        frames: Int,
+        sample: Short,
+    ): List<Int> {
+        val input = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder())
+        repeat(frames * 2) { input.putShort(sample) }
+        input.flip()
+        processor.queueInput(input)
+        val output = processor.output
+        val leftSamples = mutableListOf<Int>()
+        while (output.hasRemaining()) {
+            val left = output.short.toInt()
+            if (output.hasRemaining()) {
+                output.short // discard right channel
+            }
+            leftSamples.add(left)
+        }
+        return leftSamples
+    }
+
+    @Test
+    fun `preamp-only change applies minus 6dB gain after 480 frames without step`() {
+        val processor = EqualizerAudioProcessor()
+        processor.configure(format48kStereo16Bit)
+        processor.flush()
+        processor.update(
+            EqSettings(enabled = true, presetId = EqPresetIds.FLAT, preampDb = 0f),
+        )
+
+        // Settle the initial (unity preamp) snapshot/ramp before the live change.
+        val primed = feedConstant16Bit(processor, frames = 480, sample = 10_000)
+        assertEquals(480, primed.size)
+        assertEquals(1f, primed.last() / 10_000f, 0.005f)
+
+        // Preamp-only change: same enabled flag, same (flat) bands, only preampDb differs.
+        processor.update(
+            EqSettings(enabled = true, presetId = EqPresetIds.FLAT, preampDb = -6f),
+        )
+
+        val ramped = feedConstant16Bit(processor, frames = 480, sample = 10_000)
+        assertEquals(480, ramped.size)
+
+        // 5ms linear ramp (240 frames at 48kHz): no instantaneous step from ~10000 to ~5011.
+        var previousSample = primed.last()
+        var maxDelta = 0
+        for (sample in ramped) {
+            val delta = kotlin.math.abs(sample - previousSample)
+            if (delta > maxDelta) maxDelta = delta
+            previousSample = sample
+        }
+        assertTrue(
+            "Preamp ramp must be gradual, not a step: maxDelta=$maxDelta",
+            maxDelta < 100,
+        )
+
+        // -6dB linear gain = 10^(-6/20) ~= 0.501187; settled well within 480 frames.
+        assertEquals(0.501f, ramped.last() / 10_000f, 0.005f)
+        assertEquals(0.501f, ramped[ramped.lastIndex - 1] / 10_000f, 0.005f)
+    }
+
+    @Test
+    fun `preamp-only change in bypass mode keeps exact input bytes`() {
+        val processor = EqualizerAudioProcessor()
+        processor.configure(format48kStereo16Bit)
+        processor.flush()
+        processor.update(
+            EqSettings(enabled = true, presetId = EqPresetIds.FLAT, preampDb = 0f),
+        )
+        feedConstant16Bit(processor, frames = 48, sample = 10_000)
+
+        // Disable EQ and change only preamp: bypass must remain byte-exact.
+        processor.update(EqSettings(enabled = false, preampDb = -6f))
+
+        val samples = shortArrayOf(0, 1000, 5000, -5000, 10000, -10000, 15000, -15000)
+        val input = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+        for (s in samples) {
+            input.putShort(s)
+        }
+        input.flip()
+
+        processor.queueInput(input)
+        val output = processor.output
+        assertEquals(samples.size * 2, output.remaining())
+
+        input.rewind()
+        for (s in samples) {
+            assertEquals(s.toInt(), output.short.toInt())
+        }
+    }
+
+    @Test
+    fun `flush after preamp-only change applies new gain immediately`() {
+        val processor = EqualizerAudioProcessor()
+        processor.configure(format48kStereo16Bit)
+        processor.flush()
+        processor.update(
+            EqSettings(enabled = true, presetId = EqPresetIds.FLAT, preampDb = 0f),
+        )
+        val primed = feedConstant16Bit(processor, frames = 480, sample = 10_000)
+        assertEquals(1f, primed.last() / 10_000f, 0.005f)
+
+        processor.update(
+            EqSettings(enabled = true, presetId = EqPresetIds.FLAT, preampDb = -6f),
+        )
+        // Flush before any frame is processed under the new snapshot: onFlush must
+        // adopt the snapshot preamp directly, with no ramp starting at unity gain.
+        processor.flush()
+
+        val afterFlush = feedConstant16Bit(processor, frames = 48, sample = 10_000)
+        assertEquals(48, afterFlush.size)
+        assertEquals(0.501f, afterFlush.first() / 10_000f, 0.005f)
+        for (sample in afterFlush) {
+            assertEquals(0.501f, sample / 10_000f, 0.005f)
+        }
+    }
 }

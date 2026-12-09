@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -16,6 +17,7 @@ import com.ysiken.music.data.local.DeviceAudioMediaId
 import com.ysiken.music.domain.model.Song
 import com.ysiken.music.domain.repository.LibraryRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -291,6 +293,9 @@ class PlayerConnection @Inject constructor(
         scope.launch {
             try {
                 ensureConnected()
+            // WP-09: iptal yutulmaz.
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 android.util.Log.w("PlayerConnection", "reconnectIfNeeded failed", e)
             }
@@ -370,6 +375,9 @@ class PlayerConnection @Inject constructor(
         initialConnectJob = scope.launch {
             try {
                 ensureConnected()
+            // WP-09: iptal yutulmaz.
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 android.util.Log.e("PlayerConnection", "Initial connection to PlaybackService failed", e)
             }
@@ -776,6 +784,9 @@ class PlayerConnection @Inject constructor(
                         readyController.prepare()
                         readyController.play()
                         android.util.Log.i("PlayerConnection", "Playback started via reconnected controller")
+                    // WP-09: iptal yutulmaz.
+                    } catch (c: CancellationException) {
+                        throw c
                     } catch (e: Exception) {
                         android.util.Log.e("PlayerConnection", "Playback start failed after reconnect", e)
                     }
@@ -807,6 +818,9 @@ class PlayerConnection @Inject constructor(
                     freshController.prepare()
                     freshController.play()
                     android.util.Log.i("PlayerConnection", "Playback started successfully")
+                // WP-09: iptal yutulmaz.
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (e: Exception) {
                     android.util.Log.e("PlayerConnection", "Playback start failed", e)
                 }
@@ -1176,11 +1190,12 @@ class PlayerConnection @Inject constructor(
         val vid = np?.videoId.orEmpty()
         val c = controller
         val tracks = c?.currentTracks
-        var mime = "audio/mp4a-latm"
-        var codec = "AAC-LC"
-        var bitrate = 256
-        var sampleRate = 44100
+        var mime = "N/A"
+        var codec = "N/A"
+        var bitrate = 0
+        var sampleRate = 0
         tracks?.groups?.forEach { group ->
+            if (group.type != C.TRACK_TYPE_AUDIO) return@forEach
             for (i in 0 until group.length) {
                 if (group.isTrackSelected(i)) {
                     val format = group.getTrackFormat(i)
@@ -1191,6 +1206,11 @@ class PlayerConnection @Inject constructor(
                 }
             }
         }
+        val loudnessDb = if (vid.isNotBlank()) {
+            dataSourceFactory.getCachedLoudnessDb(vid)?.let { "$it LUFS" } ?: "N/A"
+        } else {
+            "N/A"
+        }
         val isOff = np?.isDownloaded == true || (vid.isNotBlank() && playableIndex.isPlayable(vid))
         val cacheStr = if (isOff) "İndirilmiş (Çevrimdışı / Disk)" else "Ağ Akışı (Dinamik / Önbellek)"
         return TechnicalTrackInfo(
@@ -1199,7 +1219,7 @@ class PlayerConnection @Inject constructor(
             codec = codec,
             bitrateKbps = bitrate,
             sampleRateHz = sampleRate,
-            loudnessDb = "-14.0 LUFS (-0.8 dB)",
+            loudnessDb = loudnessDb,
             cacheState = cacheStr,
         )
     }
@@ -1400,6 +1420,9 @@ class PlayerConnection @Inject constructor(
                 c.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), positionMs)
                 c.prepare()
                 scheduledPlayJob = launchScheduledPlay(c, startEpochMs, positionMs)
+            // WP-09: iptal yutulmaz.
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 android.util.Log.e("PlayerConnection", "prepareAndSchedulePlay failed", e)
             }
@@ -1423,6 +1446,9 @@ class PlayerConnection @Inject constructor(
                 c.prepare()
                 c.pause()
                 _isPlaying.value = false
+            // WP-09: iptal yutulmaz.
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 android.util.Log.e("PlayerConnection", "preparePaused failed", e)
             }

@@ -19,6 +19,7 @@
     <exclude domain="file" path="auth/" />
     <exclude domain="file" path="covers/" />
     <exclude domain="file" path="songs/" />
+    <exclude domain="file" path="updates/" />
     <!-- O2: WebView çerezleri (YouTube/VK oturumları) yedeğe ve cihaz
          aktarımına girmez; Keystore koruması dışında kalmasın. -->
     <exclude domain="root" path="app_webview/" />

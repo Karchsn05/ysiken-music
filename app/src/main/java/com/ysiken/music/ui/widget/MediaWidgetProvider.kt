@@ -18,6 +18,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -152,6 +153,8 @@ class MediaWidgetProvider : AppWidgetProvider() {
                     durationMs = durationMs,
                     nextTrackTitle = nextTitle ?: "Kuyrukta parça yok",
                 )
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal yutulmaz (finally yine finish eder)
             } catch (t: Throwable) {
                 Log.w(TAG, "Widget canlı state yenilemesi başarısız: ${t.message}")
             } finally {
@@ -226,6 +229,8 @@ class MediaWidgetProvider : AppWidgetProvider() {
                         playerConnection.toggleLike()
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptalde fallback servis başlatılmaz
             } catch (t: Throwable) {
                 Log.w(TAG, "Widget komutu uygulanamadı ($action): ${t.message}")
                 if (action == ACTION_STOP) {
@@ -237,6 +242,8 @@ class MediaWidgetProvider : AppWidgetProvider() {
                             this.action = action
                         }
                         ContextCompat.startForegroundService(context, fallbackIntent)
+                    }.onFailure { // WP-09 S2: servis başlatma hatası sessiz kalmaz (loglanır)
+                        Log.w(TAG, "Widget komutu fallback servis başlatma başarısız ($action): ${it.message}")
                     }
                 }
             } finally {

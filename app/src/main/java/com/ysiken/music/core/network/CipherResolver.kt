@@ -5,6 +5,7 @@ import com.ysiken.music.core.native.RustBridge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -31,32 +32,70 @@ class CipherResolver @Inject constructor(private val client: InnertubeClient) {
         val ops: List<Op>,
         val nOps: List<Op> = emptyList(),
         val nativePtr: Long = 0L,
+        val fallbackJsUrl: String? = null,
     )
 
-    private val cached = AtomicReference<PlayerScript?>(null)
+    @androidx.annotation.VisibleForTesting
+    internal val cached = AtomicReference<PlayerScript?>(null)
+
+    /**
+     * test-only; üretimde her zaman null; ağ olmadan cipher hattını test etmeyi sağlar
+     */
+    internal var playerScriptLoaderOverride: (suspend () -> Pair<String, ByteArray>)? = null
+
+    /**
+     * test-only; üretimde her zaman null; [ensureKotlinFallback] indirmesini
+     * ağ olmadan saymayı sağlar ([playerScriptLoaderOverride] deseninin aynısı)
+     */
+    internal var fallbackJsLoaderOverride: (suspend (String) -> ByteArray)? = null
+
     private val mutex = Mutex()
+    private val fallbackMutex = Mutex()
+    private val nativeLock = Any()
+    private val scriptGeneration = AtomicLong(0L)
 
     suspend fun deobfuscateN(scrambled: String): String {
         if (scrambled.isEmpty()) return ""
         return try {
             val script = loadPlayerScript()
+            var effectiveScript = script
             if (RustBridge.isAvailable) {
                 val res = runCatching {
                     if (script.nativePtr != 0L) {
-                        RustBridge.nativeDeobfuscateNWithPtr(script.nativePtr, scrambled)
+                        withNativeHandle(script) { ptr ->
+                            RustBridge.nativeDeobfuscateNWithPtr(ptr, scrambled)
+                        } ?: ""
                     } else {
                         RustBridge.nativeDeobfuscateN(scrambled)
                     }
                 }.getOrDefault("")
                 if (res.isEmpty() || res == scrambled) {
-                    if (script.nOps.isNotEmpty()) applyOps(scrambled, script.nOps) else scrambled
+                    // Yalnız cache hâlâ aynı script ise bir kez Kotlin fallback'i hesapla;
+                    // invalidation sonrası bayat script için ~4 MB yeniden indirme yapma.
+                    if (cached.get() === script) {
+                        effectiveScript = ensureKotlinFallback(script)
+                    }
+                    if (effectiveScript.nOps.isNotEmpty()) {
+                        applyOps(scrambled, effectiveScript.nOps)
+                    } else if (script.nOps.isNotEmpty()) {
+                        applyOps(scrambled, script.nOps)
+                    } else {
+                        scrambled
+                    }
                 } else {
                     res
                 }
             } else if (script.nOps.isNotEmpty()) {
                 applyOps(scrambled, script.nOps)
             } else {
-                scrambled
+                if (cached.get() === script) {
+                    effectiveScript = ensureKotlinFallback(script)
+                }
+                if (effectiveScript.nOps.isNotEmpty()) {
+                    applyOps(scrambled, effectiveScript.nOps)
+                } else {
+                    scrambled
+                }
             }
         } catch (t: Throwable) {
             scrambled
@@ -75,19 +114,41 @@ class CipherResolver @Inject constructor(private val client: InnertubeClient) {
     suspend fun signatureTimestamp(): Int? = loadPlayerScript().sts
 
     fun invalidateCache() {
-        val old = cached.getAndSet(null)
-        if (old != null && old.nativePtr != 0L) {
-            NativeBridge.freeCipherScript(old.nativePtr)
+        synchronized(nativeLock) {
+            val old = cached.getAndSet(null)
+            scriptGeneration.incrementAndGet()
+            if (old != null && old.nativePtr != 0L) {
+                NativeBridge.freeCipherScript(old.nativePtr)
+            }
         }
     }
 
+    /**
+     * Native handle'ı yalnızca cache hâlâ aynı ptr'ı tutarken ve [nativeLock] altında kullanır.
+     * Handle artık cache'de değilse native çağrı yapılmadan null döner; böylece
+     * invalidateCache'in ptr'ı serbest bırakmasıyla eşzamanlı kullanım (UAF) engellenir.
+     */
+    private fun <T> withNativeHandle(script: PlayerScript, block: (Long) -> T?): T? {
+        return synchronized(nativeLock) {
+            val ptr = script.nativePtr
+            if (ptr == 0L) return@synchronized null
+            if (cached.get()?.nativePtr != ptr) return@synchronized null
+            block(ptr)
+        }
+    }
+
+    // Test-only: üretimde cache yalnızca loadPlayerScript tarafından kurulur.
     internal fun setCachedPlayerScriptForTesting(
         sts: Int?,
         ops: List<Op>,
         nOps: List<Op> = emptyList(),
         nativePtr: Long = 0L,
+        fallbackJsUrl: String? = null,
     ) {
-        cached.set(PlayerScript(sts, ops, nOps, nativePtr))
+        synchronized(nativeLock) {
+            scriptGeneration.incrementAndGet()
+            cached.set(PlayerScript(sts, ops, nOps, nativePtr, fallbackJsUrl))
+        }
     }
 
     /** Decodes a `s=...&sp=sig&url=...` signatureCipher into a playable URL. */
@@ -103,25 +164,65 @@ class CipherResolver @Inject constructor(private val client: InnertubeClient) {
         val scrambled = params["s"] ?: return url
         val script = loadPlayerScript()
 
-        val deciphered = if (script.nativePtr != 0L) {
-            NativeBridge.decipher(script.nativePtr, scrambled) ?: if (script.ops.isNotEmpty()) applyOps(scrambled, script.ops) else null
-        } else if (script.ops.isNotEmpty()) {
-            applyOps(scrambled, script.ops)
-        } else null
+        var effectiveScript = script
+        var deciphered: String? = if (script.nativePtr != 0L) {
+            withNativeHandle(script) { ptr -> NativeBridge.decipher(ptr, scrambled) }
+        } else {
+            null
+        }
+
+        if (deciphered.isNullOrEmpty()) {
+            // Native başarısızsa yalnız cache hâlâ aynı script iken bir kez Kotlin fallback'i hesapla;
+            // invalidation sonrası bayat script için ~4 MB yeniden indirme yapma.
+            if (cached.get() === script) {
+                effectiveScript = ensureKotlinFallback(script)
+            }
+            deciphered = if (effectiveScript.ops.isNotEmpty()) {
+                applyOps(scrambled, effectiveScript.ops)
+            } else if (script.ops.isNotEmpty()) {
+                applyOps(scrambled, script.ops)
+            } else {
+                null
+            }
+        }
 
         if (deciphered.isNullOrEmpty()) return null
         return url + "&" + (params["sp"] ?: "sig") + "=" + deciphered
     }
 
     private suspend fun loadPlayerScript(): PlayerScript {
+        val generationAtStart = scriptGeneration.get()
         cached.get()?.let { return it }
         return mutex.withLock {
             cached.get()?.let { return@withLock it }
             val loaded = runCatching {
-                val html = client.getBody("https://music.youtube.com/")
-                val normalized = html.replace("\\/", "/")
-                val jsPath = PLAYER_JS_URL.find(normalized)?.value ?: return@runCatching PlayerScript(null, emptyList())
-                val jsBytes = client.getBytes("https://music.youtube.com$jsPath")
+                val (jsUrl, jsBytes) = if (playerScriptLoaderOverride != null) {
+                    playerScriptLoaderOverride!!.invoke()
+                } else {
+                    val html = client.getBody("https://music.youtube.com/")
+                    val normalized = html.replace("\\/", "/")
+                    val jsPath = PLAYER_JS_URL.find(normalized)?.value ?: return@runCatching PlayerScript(null, emptyList())
+                    val resolvedJsUrl = "https://music.youtube.com$jsPath"
+                    resolvedJsUrl to client.getBytes(resolvedJsUrl)
+                }
+
+                // N1: Native parse önce denenir. Başarılı ve sts pozitifse UTF-8 çözümü
+                // hiç çalışmaz. Native sts pozitif değilse yalnız bu dalda tek STS_REGEX
+                // taraması yapılır; ops çıkarımı çalışmaz ve metin cache'e yazılmaz.
+                if (NativeBridge.isNativeAvailable && jsBytes.isNotEmpty()) {
+                    val ptr = NativeBridge.parseCipherScript(jsBytes)
+                    if (ptr != 0L) {
+                        val nativeSts = NativeBridge.getCipherSts(ptr)
+                        val sts = if (nativeSts > 0) {
+                            nativeSts
+                        } else {
+                            val fallbackSts = STS_REGEX.findAll(jsBytes.toString(Charsets.UTF_8))
+                                .firstNotNullOfOrNull { it.groupValues[1].toIntOrNull() }
+                            fallbackSts
+                        }
+                        return@runCatching PlayerScript(sts, emptyList(), emptyList(), nativePtr = ptr, fallbackJsUrl = jsUrl)
+                    }
+                }
 
                 val baseJs = jsBytes.toString(Charsets.UTF_8)
                 val fallbackSts = STS_REGEX.findAll(baseJs)
@@ -129,24 +230,61 @@ class CipherResolver @Inject constructor(private val client: InnertubeClient) {
                 val fallbackOps = extractOps(baseJs)
                 val fallbackNOps = extractNOps(baseJs)
 
-                if (NativeBridge.isNativeAvailable && jsBytes.isNotEmpty()) {
-                    val ptr = NativeBridge.parseCipherScript(jsBytes)
-                    if (ptr != 0L) {
-                        val nativeSts = NativeBridge.getCipherSts(ptr)
-                        val sts = if (nativeSts > 0) nativeSts else fallbackSts
-                        return@runCatching PlayerScript(sts, fallbackOps, fallbackNOps, nativePtr = ptr)
-                    }
-                }
-
                 PlayerScript(fallbackSts, fallbackOps, fallbackNOps, nativePtr = 0L)
             }.getOrDefault(PlayerScript(null, emptyList()))
 
             // Sadece geçerli çözümleyici veya sts içeren script önbelleğe alınır;
             // ağ hatası veya boş dönüş durumunda zehirli boş kayıt kilitlenmez.
-            if (loaded.nativePtr != 0L || loaded.ops.isNotEmpty() || loaded.nOps.isNotEmpty() || loaded.sts != null) {
-                cached.compareAndSet(null, loaded)
+            val isCacheable = loaded.nativePtr != 0L || loaded.ops.isNotEmpty() ||
+                loaded.nOps.isNotEmpty() || loaded.sts != null
+            synchronized(nativeLock) {
+                if (scriptGeneration.get() != generationAtStart) {
+                    if (loaded.nativePtr != 0L) {
+                        NativeBridge.freeCipherScript(loaded.nativePtr)
+                    }
+                    return@withLock PlayerScript(null, emptyList())
+                }
+                if (isCacheable) {
+                    cached.compareAndSet(null, loaded)
+                }
             }
             cached.get() ?: loaded
+        }
+    }
+
+    /**
+     * Native decipher/deobfuscate başarısız olduğunda Kotlin fallback'ini yalnız o an bir kez
+     * hesaplar. Başarılı hesapta fallbackJsUrl temizlenir; ağ hatasında veya boş bayt
+     * dönüşünde de retry fırtınasını önlemek için cache'deki kopyada fallbackJsUrl temizlenir.
+     *
+     * Eşzamanlı çağrılar [fallbackMutex] ile tek uçuş (single-flight) yapılır: kilit
+     * yalnız indirmeyi sarar; kilit alındıktan sonra cache yeniden kontrol edilir, böylece
+     * ilk korutinin indirmesi bitince bekleyen korutin aynı JS'i tekrar indirmez.
+     * Bu fonksiyon [nativeLock] veya [mutex] tutmaz ve içeriden de almaz (deadlock yok).
+     */
+    private suspend fun ensureKotlinFallback(script: PlayerScript): PlayerScript {
+        return fallbackMutex.withLock {
+            val current = cached.get()
+            if (current !== script || current?.fallbackJsUrl == null) return@withLock current ?: script
+            val fallbackJsUrl = script.fallbackJsUrl ?: return@withLock script
+            val updated = try {
+                val bytes = fallbackJsLoaderOverride?.invoke(fallbackJsUrl) ?: client.getBytes(fallbackJsUrl)
+                if (bytes.isEmpty()) {
+                    cached.compareAndSet(script, script.copy(fallbackJsUrl = null))
+                    return@withLock script
+                }
+                val baseJs = bytes.toString(Charsets.UTF_8)
+                script.copy(
+                    ops = extractOps(baseJs),
+                    nOps = extractNOps(baseJs),
+                    fallbackJsUrl = null,
+                )
+            } catch (t: Throwable) {
+                cached.compareAndSet(script, script.copy(fallbackJsUrl = null))
+                return@withLock script
+            }
+            cached.compareAndSet(script, updated)
+            updated
         }
     }
 

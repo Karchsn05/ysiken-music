@@ -91,6 +91,8 @@ class VkRepository @Inject constructor(
         }.recoverCatching {
             client.postForm("https://vk.ru/al_audio.php", formParams, headers)
         }.getOrElse { error ->
+            // WP-09 (sınıf 1): iptal, "sunucuya bağlanılamadı" hatasına ÇEVRİLMEZ.
+            if (error is kotlinx.coroutines.CancellationException) throw error
             Log.e("VkRepository", "al_audio.php failed: ${error.message}", error)
             throw IllegalStateException("VKontakte sunucusuna bağlanılamadı: ${error.message}")
         }
@@ -120,7 +122,9 @@ class VkRepository @Inject constructor(
 
         val streamUrls = runCatching {
             resolveStreamUrls(reloadIds, cookies, userId.toLongOrNull() ?: 0L, headers)
-        }.getOrDefault(emptyMap())
+        // WP-09 (sınıf 1): CE yutulursa iptal, çözülememiş "vk:stream:" yer-tutucularıyla
+        // sahte başarılı sonuç üretirdi; diğer hatalarda boş map fallback'i korunur.
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyMap())
         Log.d("VkRepository", "searchAudio parsed=${parsedTracks.size}, streamsResolved=${streamUrls.size}")
 
         return parsedTracks.map { item ->
@@ -192,6 +196,9 @@ class VkRepository @Inject constructor(
                     client.postForm("https://m.vk.com/audio", reloadParams, headers)
                 }.recoverCatching {
                     client.postForm("https://m.vk.ru/audio", reloadParams, headers)
+                }.onFailure {
+                    // WP-09 (sınıf 1): iptal chunk toleransına düşmez (aşağıdaki dış guard fırlatır).
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                 }.getOrNull() ?: return@runCatching
 
                 // Toleranslı parse (VkAudioParsing): bozuk yanıt → boş map → ses fallback
@@ -202,7 +209,9 @@ class VkRepository @Inject constructor(
                         result[matchingReloadId] = url
                     }
                 }
-            }
+            // WP-09 (sınıf 1): iç zincirden fırlayan CE burada da yutulmaz;
+            // diğer chunk hatalarında tolerans (kısmi map) aynen korunur.
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
 
         return result

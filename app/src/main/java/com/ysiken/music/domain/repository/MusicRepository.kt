@@ -1,8 +1,8 @@
 package com.ysiken.music.domain.repository
 
-import com.ysiken.music.core.network.parser.NextParser
 import com.ysiken.music.domain.model.BrowseResult
 import com.ysiken.music.domain.model.PlayerStream
+import com.ysiken.music.domain.model.QueuePage
 import com.ysiken.music.domain.model.RadioMode
 import com.ysiken.music.domain.model.SearchResult
 import com.ysiken.music.domain.model.Shelf
@@ -24,7 +24,7 @@ interface MusicRepository {
         videoId: String,
         mode: RadioMode = RadioMode.STANDARD,
         continuation: String? = null,
-    ): NextParser.QueuePage
-    suspend fun artistRadio(artistBrowseId: String): NextParser.QueuePage
+    ): QueuePage
+    suspend fun artistRadio(artistBrowseId: String): QueuePage
     suspend fun browse(browseId: String): Result<BrowseResult?>
 }

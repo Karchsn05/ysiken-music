@@ -42,6 +42,11 @@
         android:theme="@style/Theme.YMusic"
         android:enableOnBackInvokedCallback="true">
 
+        <!-- Android Auto: medya uygulaması olarak tanıt (PlaybackService MediaLibraryService) -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -76,6 +81,8 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
@@ -90,6 +97,11 @@
 
         <service
             android:name=".data.downloader.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".service.UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
@@ -154,15 +166,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/media_widget_info" />
-        </receiver>
-
-        <!-- Güncelleme APK'sı indiğinde kurulum ekranını otomatik açar. -->
-        <receiver
-            android:name=".data.updater.UpdateInstallReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
-            </intent-filter>
         </receiver>
 
         <provider

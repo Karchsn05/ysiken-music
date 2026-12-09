@@ -10,6 +10,7 @@ import com.ysiken.music.domain.model.Song
 import com.ysiken.music.domain.repository.DownloadRepository
 import com.ysiken.music.domain.repository.LibraryRepository
 import com.ysiken.music.domain.repository.MusicRepository
+import com.ysiken.music.data.settings.SettingsRepository
 import com.ysiken.music.di.ApplicationScope
 import com.ysiken.music.ui.startRadioPipeline
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -85,6 +87,26 @@ data class SearchState(
     val isOfflineSearch: Boolean = false,
 )
 
+/**
+ * WP-06 — rıza yoksa tanıma BAŞLAMAZ: kapı kararı saf fonksiyondur; metin
+ * [com.ysiken.music.R.string.shazam_consent_required] ile aynıdır (servis
+ * kaynağı oradan okur).
+ */
+internal const val SHAZAM_CONSENT_REQUIRED_MESSAGE =
+    "Şarkı tanıma için önce Ayarlar ekranından Shazam ile tanıma iznini aç"
+
+internal sealed interface ShazamRecognitionGate {
+    data object Allowed : ShazamRecognitionGate
+    data class Blocked(val message: String) : ShazamRecognitionGate
+}
+
+internal fun shazamRecognitionGate(consentGranted: Boolean): ShazamRecognitionGate =
+    if (consentGranted) {
+        ShazamRecognitionGate.Allowed
+    } else {
+        ShazamRecognitionGate.Blocked(SHAZAM_CONSENT_REQUIRED_MESSAGE)
+    }
+
 internal class SearchGeneration {
     private var value = 0L
 
@@ -121,6 +143,8 @@ class SearchViewModel @Inject constructor(
     val downloadRepository: DownloadRepository,
     private val lyricsRepository: com.ysiken.music.data.lyrics.LyricsRepository,
     private val recognitionManager: com.ysiken.music.data.recognition.SongRecognitionManager,
+    // WP-06: tanıma öncesi rıza kapısı bu akıştan okunur (varsayılan kapalı).
+    private val settingsRepository: SettingsRepository,
     // REV11 A: satır-altı dinlenme sayısının KALICI cache'i (süreç yeniden
     // başlasın da kalan; oynatıcı hattından bağımsız, PlayerViewModel'e DOKUNULMADI).
     private val viewCountCache: com.ysiken.music.data.player.ViewCountCache,
@@ -380,6 +404,7 @@ class SearchViewModel @Inject constructor(
                     }
                 }
                 .onFailure { t ->
+                    if (t is CancellationException) throw t // WP-09 S1: iptal hata durumuna düşmez
                     if (!isCurrentSearch(generation)) return@onFailure
                     android.util.Log.w("SearchViewModel", "searchFiltered fail: ${t.message}")
                     _state.update {
@@ -441,6 +466,7 @@ class SearchViewModel @Inject constructor(
                         }
                     }
                     .onFailure { t ->
+                        if (t is CancellationException) throw t // WP-09 S1: iptal yerel fallback'e düşmez
                         if (!isCurrentSearch(generation)) return@onFailure
                         if (!fallbackToLocalSongsOnFailure(query, filter, generation)) {
                             _state.update { it.copy(loading = false, error = friendlySearchError(t)) }
@@ -486,6 +512,7 @@ class SearchViewModel @Inject constructor(
                         }
                     }
                     .onFailure { t ->
+                        if (t is CancellationException) throw t // WP-09 S1: iptal yerel fallback'e düşmez
                         if (!isCurrentSearch(generation)) return@onFailure
                         // E8 (REV9/P2-4) + E.19: ağ araması hata verirse yerel eşleşmeler varsa göster.
                         if (!fallbackToLocalSongsOnFailure(query, null, generation)) {
@@ -499,11 +526,13 @@ class SearchViewModel @Inject constructor(
     private suspend fun searchLocalAndDeviceSongs(query: String): List<Song> =
         withContext(Dispatchers.IO) {
             val dbSongs = runCatching { libraryRepository.searchLocalSongs(query, 40) }
+                .onFailure { if (it is CancellationException) throw it } // WP-09 S1: yerel arama iptali yutulmaz
                 .getOrDefault(emptyList())
                 .map { it.toSong() }
                 .filter { playableIndex.isPlayable(it.videoId) }
             val deviceSongs = if (deviceAudioRepository.hasReadPermission()) {
                 runCatching { deviceAudioRepository.queryTracks(query) }
+                    .onFailure { if (it is CancellationException) throw it } // WP-09 S1: cihaz arama iptali yutulmaz
                     .getOrDefault(emptyList())
             } else {
                 emptyList()
@@ -603,7 +632,9 @@ class SearchViewModel @Inject constructor(
 
     /** LRCLIB söz eşleşmelerini gerçek YTM şarkılarına çevirip sonuca ekler. */
     private suspend fun enrichWithLyricMatches(query: String, generation: Long) {
-        val matches = runCatching { lyricsRepository.findTracksByLyrics(query) }.getOrDefault(emptyList())
+        val matches = runCatching { lyricsRepository.findTracksByLyrics(query) }
+            .onFailure { if (it is CancellationException) throw it } // WP-09 S1: söz arama iptali yutulmaz
+            .getOrDefault(emptyList())
         if (!isCurrentSearch(generation) || matches.isEmpty()) return
         // Hız fix'i: eski döngü 8 adayı TEK TEK (sıralı) arıyordu. Artık aday limiti 4,
         // her aday async ile PARALEL aranır, eşzamanlılık Semaphore(2) ile sınırlı.
@@ -686,6 +717,21 @@ class SearchViewModel @Inject constructor(
             )
         }
         voiceJob = viewModelScope.launch {
+            // WP-06 rıza kapısı: izin yoksa recognize ÇAĞRILMAZ; kullanıcı
+            // Ayarlar'daki anahtara yönlendirilir ve tanıma durumu temizlenir.
+            val gate = shazamRecognitionGate(settingsRepository.settings.first().shazamConsent)
+            if (gate is ShazamRecognitionGate.Blocked) {
+                _state.update {
+                    it.copy(
+                        recognizing = false,
+                        recognitionError = gate.message,
+                        canRetryWithHeadphone = false,
+                        recognizedTrack = null,
+                        recognizedSong = null,
+                    )
+                }
+                return@launch
+            }
             recognitionManager.recognize(preferHeadphoneCapture = preferHeadphoneCapture)
                 .onSuccess { track ->
                     _state.update { it.copy(recognizing = false, canRetryWithHeadphone = false) }
@@ -849,7 +895,8 @@ class SearchViewModel @Inject constructor(
                             }
                         }
                     }
-                    .onFailure {
+                    .onFailure { t ->
+                        if (t is CancellationException) throw t // WP-09 S1: iptal sayfalama işini sürdürmez
                         if (isCurrentSearch(generation)) _state.update { s -> s.copy(loadingMore = false) }
                     }
             }
@@ -931,8 +978,9 @@ class SearchViewModel @Inject constructor(
                         }
                     }
                 }
-                .onFailure {
-                    android.util.Log.w("SearchViewCount", "loadMore-fail ${it.message}")
+                .onFailure { t ->
+                    if (t is CancellationException) throw t // WP-09 S1: iptal sayfalama işini sürdürmez
+                    android.util.Log.w("SearchViewCount", "loadMore-fail ${t.message}")
                     if (isCurrentSearch(generation)) _state.update { s -> s.copy(loadingMore = false) }
                 }
         }

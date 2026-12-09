@@ -125,7 +125,7 @@ class CoverRepairManager internal constructor(
                     val now = nowMs()
                     val lastRun = lastAutoRepairAtMs
                     if (lastRun == null || now - lastRun >= autoRepairCooldownMs) {
-                        runCatching { repairMissingCovers() }
+                        runCatchingCancellable { repairMissingCovers() }
                         lastAutoRepairAtMs = nowMs()
                     }
                 }
@@ -244,7 +244,7 @@ class CoverRepairManager internal constructor(
                 val now = nowMs()
                 ensureNegativeCacheLoaded(now)
 
-                val downloaded = runCatching { libraryRepository.downloadedSongsOnce() }
+                val downloaded = runCatchingCancellable { libraryRepository.downloadedSongsOnce() }
                     .getOrDefault(emptyList())
                 val missing = downloaded.filter { song ->
                     val thumbMissing = !isReadableLocalCoverFile(song.localThumbPath)
@@ -259,7 +259,9 @@ class CoverRepairManager internal constructor(
                     for (url in urls) {
                         if (url.isBlank()) continue
                         if (!url.startsWith("http://") && !url.startsWith("https://")) continue
-                        runCatching {
+                        // WP-09 (sınıf 1): CE yutulursa iptal edilmiş onarım sonraki
+                        // şarkılara/sahte negatif kayda devam ederdi.
+                        runCatchingCancellable {
                             return innertubeClient.getBytes(url).takeIf { it.isNotEmpty() }
                         }
                     }
@@ -413,14 +415,14 @@ class CoverRepairManager internal constructor(
                 }
 
                 if (pendingUpdates.isNotEmpty()) {
-                    val batchUpdated = runCatching {
+                    val batchUpdated = runCatchingCancellable {
                         libraryRepository.updateLocalCoversBatch(pendingUpdates)
                     }.isSuccess
                     if (batchUpdated) {
                         repairedThisRun = pendingUpdates.size
                         _repairedCount.update { it + repairedThisRun }
                         for (task in pendingTags) {
-                            runCatching {
+                            runCatchingCancellable {
                                 tagger.tag(
                                     file = task.audioFile,
                                     artist = task.artist,
@@ -503,7 +505,7 @@ class CoverRepairManager internal constructor(
 
             var repaired = 0
             if (pendingUpdates.isNotEmpty()) {
-                val batchUpdated = runCatching {
+                val batchUpdated = runCatchingCancellable {
                     libraryRepository.updateLocalCoversBatch(pendingUpdates)
                 }.isSuccess
                 if (batchUpdated) {
@@ -561,5 +563,17 @@ class CoverRepairManager internal constructor(
                 !videoId.startsWith("shazam:") &&
                 !videoId.startsWith("device-audio:") &&
                 !videoId.contains(':')
+    }
+}
+
+// WP-09 (sınıf 1): suspend DAO/ağ çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla yutulur/default döner.
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 }

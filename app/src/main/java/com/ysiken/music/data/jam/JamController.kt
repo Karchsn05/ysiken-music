@@ -216,7 +216,10 @@ class JamController @Inject constructor(
             if (!JamAvailability.enabled) return@launch
             libraryRepository.playlists().collect { list ->
                 cachedPlaylists = list.map { p ->
-                    val songs = runCatching { libraryRepository.playlistSongs(p.id).first() }.getOrDefault(emptyList())
+                    // WP-09 (sınıf 1): CE yutulursa iptal anında boş şarkı listeli sahte snapshot yayınlanırdı.
+                    val songs = runCatching { libraryRepository.playlistSongs(p.id).first() }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrDefault(emptyList())
                     val songItems = songs.map { e ->
                         JamSongItem(
                             videoId = e.videoId,
@@ -464,6 +467,8 @@ class JamController @Inject constructor(
                     publishSnapshot(important = true, qos = 1)
                 }
                 .onFailure {
+                    // WP-09 (sınıf 1): iptal "bağlanılamadı" durumuna çevrilmez.
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     _state.value = JamUiState(status = "Broker'a bağlanılamadı: ${it.message}")
                 }
         }
@@ -567,6 +572,8 @@ class JamController @Inject constructor(
                     }
                 }
                 .onFailure {
+                    // WP-09 (sınıf 1): iptal "bağlanılamadı" durumuna çevrilmez, guestLock bırakılmaz.
+                    if (it is kotlinx.coroutines.CancellationException) throw it
                     _state.value = JamUiState(status = "Broker'a bağlanılamadı: ${it.message}")
                     JamGate.guestLock = false
                 }

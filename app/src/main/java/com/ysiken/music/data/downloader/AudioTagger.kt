@@ -212,7 +212,10 @@ class AudioTagger @Inject constructor(
 
         val rawBytes = artworkBytes ?: if (!thumbnailUrl.isNullOrBlank()) {
             val upgradedUrl = com.ysiken.music.core.network.parser.highResThumbnail(thumbnailUrl)
-            runCatching { innertubeClient.getBytes(upgradedUrl) }.getOrNull()
+            // WP-09 (sınıf 1): kapak indirmede CE yutulmaz; diğer hatalarda kapaksız etiketleme sürer.
+            runCatching { innertubeClient.getBytes(upgradedUrl) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull()
         } else null
         val bytes = rawBytes?.let { scaleArtworkIfNeeded(it) }
 

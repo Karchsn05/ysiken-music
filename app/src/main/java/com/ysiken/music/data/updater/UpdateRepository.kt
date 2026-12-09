@@ -1,15 +1,16 @@
 package com.ysiken.music.data.updater
 
-import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.util.Log
 import com.ysiken.music.BuildConfig
 import com.ysiken.music.data.settings.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -22,7 +23,11 @@ class UpdateRepository @Inject constructor(
     private val service: GitHubUpdateService,
     private val settingsRepository: SettingsRepository,
     private val notificationHelper: UpdateNotificationHelper,
+    private val playInstallSource: PlayInstallSource,
 ) {
+
+    private val _downloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val downloadState: StateFlow<UpdateDownloadState> = _downloadState.asStateFlow()
 
     companion object {
         private const val TAG = "UpdateRepository"
@@ -35,21 +40,22 @@ class UpdateRepository @Inject constructor(
          * gitmeyi engellemek. Başarılı denetimlerde 24 saat kuralı geçerlidir.
          */
         internal const val RETRY_BACKOFF_MILLIS = 15 * 60 * 1000L // 15 dakika
-
-        /** [startDownload] reddedildiğinde dönen değer (artık normalde kullanılmaz). */
-        const val DOWNLOAD_DISABLED = -1L
     }
 
     /**
-     * GitHub güncelleme kanalı bu dağıtımda TEK kanaldır (uygulama Play
-     * Store'da yayınlanmıyor). Bu yüzden kanal her zaman açıktır.
+     * Sideload kurulumlarında (kurucu paket Play değil) GitHub self-update
+     * kanalı açıktır. Play Store (`com.android.vending`) kurulumunda kanal
+     * kapalıdır: güncelleme denetimi yapılmaz ve APK indirilmez — güncellemeyi
+     * Play yönetir. APK indirme, Android DownloadManager ile değil, OkHttp
+     * tabanlı foreground indirici [UpdateApkDownloader] ile yapılır.
      */
-    fun isSelfUpdateAllowed(): Boolean = true
+    fun isSelfUpdateAllowed(): Boolean = !playInstallSource.isInstalledFromPlay()
 
     /**
      * GitHub'dan en son yayını kontrol eder ve güncel sürümle karşılaştırır.
      * P1-3: Play'den kurulmuş sürümlerde kontrol tamamen devre dışıdır —
-     * ağ çağrısı yapılmaz, bildirim verilmez, denetim/deneme zamanı yazılmaz.
+     * ağ çağrısı yapılmaz, bildirim verilmez, denetim/deneme zamanı yazılmaz;
+     * sonuç, zaman kapılarının kapalı dönüşüyle aynı `Result.success(null)`'dır.
      *
      * Zamanlama (force=false):
      *  - Son BAŞARILI denetimden (`lastUpdateCheckTime`) 24 saat geçmediyse
@@ -67,6 +73,11 @@ class UpdateRepository @Inject constructor(
         force: Boolean = false,
         notifyIfNew: Boolean = false,
     ): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+        // Play kurulumunda erken çık: ağ çağrısı, bildirim ve zaman damgası YOK.
+        if (!isSelfUpdateAllowed()) {
+            return@withContext Result.success(null)
+        }
+
         val settings = settingsRepository.settings.first()
 
         if (!force) {
@@ -92,6 +103,7 @@ class UpdateRepository @Inject constructor(
         val now = System.currentTimeMillis()
 
         remoteResult.exceptionOrNull()?.let { error ->
+            if (error is CancellationException) throw error
             return@withContext Result.failure(error)
         }
 
@@ -114,7 +126,10 @@ class UpdateRepository @Inject constructor(
 
         val bestAsset = selectBestAsset(releaseDto.assets)
         val downloadUrl = bestAsset?.browserDownloadUrl.orEmpty()
-        val assetName = bestAsset?.name.orEmpty()
+        val assetName = bestAsset?.name
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::sanitizeApkFileName)
+            .orEmpty()
         val assetSize = bestAsset?.size ?: 0L
         val assetDigest = bestAsset?.digest
 
@@ -142,6 +157,23 @@ class UpdateRepository @Inject constructor(
         Result.success(info)
     }
 
+    fun updateDownloadState(state: UpdateDownloadState) {
+        _downloadState.value = state
+    }
+
+    fun resetDownloadState() {
+        _downloadState.value = UpdateDownloadState.Idle
+    }
+
+    fun updatesDir(): File = UpdateApkDownloader.updatesDir(context)
+
+    fun canInstallPackages(): Boolean = UpdateInstaller.canInstallPackages(context)
+
+    fun ensureInstallPermission(): Boolean = UpdateInstaller.ensureInstallPermission(context)
+
+    fun installApk(apkFile: File, expectedSha256: String?): InstallResult =
+        UpdateInstaller.installApk(context, apkFile, expectedSha256)
+
     /**
      * Cihaz mimarisine (ABI) en uygun APK dosyasını seçer.
      * Tercih sırası [Build.SUPPORTED_ABIS] sırasıdır (birincil ABI önce);
@@ -150,38 +182,6 @@ class UpdateRepository @Inject constructor(
      */
     private fun selectBestAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? =
         selectBestApkAsset(assets, Build.SUPPORTED_ABIS?.toList().orEmpty())
-
-    /**
-     * Android DownloadManager ile APK indirmeyi başlatır; tamamlanınca
-     * [UpdateInstaller] kurulum ekranını otomatik açar.
-     * @return downloadId; kurulum izni yoksa [DOWNLOAD_DISABLED] (ayarlar açılır).
-     */
-    fun startDownload(
-        downloadUrl: String,
-        fileName: String,
-        expectedSha256: String? = null,
-    ): Long {
-        if (!UpdateInstaller.ensureInstallPermission(context)) {
-            return DOWNLOAD_DISABLED
-        }
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        // O1: ortak Downloads yerine uygulamaya özel dizin. Dosya yalnız
-        // doğrulandıktan sonra FileProvider ile kurulum ekranına verilir.
-        val target = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
-        runCatching { if (target.exists()) target.delete() }
-        val request = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
-            setTitle("Ysiken Music Güncellemesi")
-            setDescription("$fileName indiriliyor...")
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
-            setMimeType("application/vnd.android.package-archive")
-            setAllowedOverMetered(true)
-            setAllowedOverRoaming(true)
-        }
-        val downloadId = downloadManager.enqueue(request)
-        UpdateInstaller.rememberPendingDownload(context, downloadId, expectedSha256)
-        return downloadId
-    }
 }
 
 internal fun normalizeVersionTag(tag: String?): String =

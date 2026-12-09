@@ -1,21 +1,50 @@
 # ==============================================================================
-# Ysiken Music — v1.0.2 (debug imzalı) → v1.0.3 geçiş imzası
+# Ysiken Music — release imzalama (sürümden bağımsız)
 #
-# Android, imza anahtarı değişince normalde güncellemeyi reddeder. v1.0.2
-# herkese açık Android debug anahtarıyla imzalı olduğu için v1.0.3'ü yalnız
-# yeni anahtarla imzalamak veri kaybına yol açar. Bu script:
-#   - eski debug anahtarı → yeni release anahtarı için v3 lineage üretir,
-#   - APK'ları eski anahtar (v2, API 26-27) + yeni anahtar (v3, API 28+)
-#     ve lineage ile imzalar,
-#   - SHA256SUMS.txt üretir.
+# Kullanım:
+#   pwsh scripts/sign_release.ps1 -Version 1.0.4
+#   (parametre verilmezse app/build.gradle.kts içindeki versionName okunur)
 #
-# GÜVENLİK NOTU: debug anahtarı herkese açıktır. Bu yalnız tek seferlik
-# geçiş içindir; Android 9+ yeni anahtarı pinler. Sonraki sürümlerde eski
-# anahtar yalnız Android 8.x uyumluluğu için tutulmalı, 9+ için kullanılmamalı.
+# Bağlam: v1.0.2 herkese açık Android debug anahtarıyla imzalıydı. v1.0.3'ten
+# itibaren yeni release anahtarı kullanılır; eski cihazlar (API 26-27) eski
+# anahtarı (v2), API 28+ yeni anahtarı (v3) ve v3 lineage zincirini doğrular.
+# Bu script:
+#   - lineage.bin yoksa üretir, varsa kullanır (apksigner geçersizse zaten hata verir),
+#   - APK'ları eski debug anahtarı (v2) + yeni release anahtarı (v3) ile imzalar,
+#   - dist/release altında sürüm adlı APK'ları ve SHA256SUMS.txt üretir.
+#
+# CI EŞDEĞERİ (secret tabanlı; değerler ASLA repoya/commit'e yazılmaz):
+#   - GitHub Actions secret'ları: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD,
+#     RELEASE_KEY_ALIAS, ve Android 8.x için DEBUG_KEYSTORE_BASE64 (opsiyonel).
+#   - Job adımları: base64 secret'ı geçici dosyaya çöz → keystore.properties üret
+#     (storeFile/storePassword/keyAlias) → aynı script'i `-Version $TAG` ile çağır →
+#     dist/release çıktısını release asset'i olarak yükle.
+#   - Parola yalnız geçici dosyada tutulur ve script sonunda silinir.
+#
+# GÜVENLİK NOTU: debug anahtarı herkese açıktır; yalnız Android 8.x uyumluluğu
+# için tutulur, Android 9+ yeni anahtarı pinler.
 # ==============================================================================
+
+param(
+    [string]$Version = ""
+)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
+
+# Sürüm çözümleme: parametre > app/build.gradle.kts versionName
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $gradleFile = Join-Path $root "app\build.gradle.kts"
+    if (-not (Test-Path $gradleFile)) { throw "build.gradle.kts bulunamadı: $gradleFile" }
+    $m = [regex]::Match((Get-Content $gradleFile -Raw), 'versionName\s*=\s*"([^"]+)"')
+    if (-not $m.Success) { throw "versionName app/build.gradle.kts içinde bulunamadı." }
+    $Version = $m.Groups[1].Value
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+$') {
+    throw "Geçersiz sürüm '$Version' (beklenen biçim: x.y.z)."
+}
+Write-Host "Sürüm: $Version"
+
 $bt = Join-Path $env:LOCALAPPDATA "Android\Sdk\build-tools\37.0.0"
 $apksigner = Join-Path $bt "apksigner.bat"
 if (-not (Test-Path $apksigner)) { throw "apksigner bulunamadı: $apksigner" }
@@ -39,7 +68,10 @@ $passFile = Join-Path $env:TEMP ("ysiken_sign_" + [guid]::NewGuid().ToString("N"
 try {
     Set-Content -Path $passFile -Value $props.storePassword -NoNewline -Encoding ASCII
 
-    if (-not (Test-Path $lineage)) {
+    if (Test-Path $lineage) {
+        if ((Get-Item $lineage).Length -le 0) { throw "lineage.bin boş/bozuk: $lineage (silip yeniden üretin)" }
+        Write-Host "Mevcut lineage kullanılacak: $lineage"
+    } else {
         & $apksigner rotate `
             --out $lineage `
             --old-signer --ks $oldKs --ks-key-alias androiddebugkey --ks-pass pass:android `
@@ -49,10 +81,12 @@ try {
     }
 
     $map = @(
-        @{ In = "app-arm64-v8a-release.apk"; Out = "ysiken-music-1.0.3-arm64-v8a.apk" },
-        @{ In = "app-universal-release.apk"; Out = "ysiken-music-1.0.3-universal.apk" },
-        @{ In = "app-x86_64-release.apk"; Out = "ysiken-music-1.0.3-x86_64.apk" }
+        @{ In = "app-arm64-v8a-release.apk"; Out = "ysiken-music-$Version-arm64-v8a.apk" },
+        @{ In = "app-universal-release.apk"; Out = "ysiken-music-$Version-universal.apk" },
+        @{ In = "app-x86_64-release.apk"; Out = "ysiken-music-$Version-x86_64.apk" }
     )
+    # Aynı sürümün eski çıktıları kalmasın (SHA256SUMS yanlış dosyayı toplamasın).
+    Get-ChildItem $outDir -Filter "ysiken-music-$Version-*.apk" -ErrorAction SilentlyContinue | Remove-Item -Force
     foreach ($item in $map) {
         $inApk = Join-Path $root "app\build\outputs\apk\release\$($item.In)"
         $outApk = Join-Path $outDir $item.Out
@@ -66,7 +100,7 @@ try {
         Write-Host "İmzalandı: $($item.Out)"
     }
 
-    $lines = foreach ($f in Get-ChildItem $outDir -Filter "ysiken-music-1.0.3-*.apk" | Sort-Object Name) {
+    $lines = foreach ($f in Get-ChildItem $outDir -Filter "ysiken-music-$Version-*.apk" | Sort-Object Name) {
         $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
         "$h  $($f.Name)"
     }

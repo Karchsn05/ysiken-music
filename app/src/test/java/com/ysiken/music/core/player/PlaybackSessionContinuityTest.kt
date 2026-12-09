@@ -327,8 +327,10 @@ class PlaybackSessionContinuityTest {
         assertTrue(svcSource.contains("stopAndClearSession()"))
         assertTrue(svcSource.contains("playbackPersistence.clear()"))
         assertTrue(svcSource.contains("stopForeground(STOP_FOREGROUND_REMOVE)"))
-        assertTrue(svcSource.contains("MediaMetadataRetriever"))
-        assertTrue(svcSource.contains("loadThumbnail"))
+        assertTrue(svcSource.contains("DownsampledBitmapLoader("))
+        val loaderSource = findSourceFile("src/main/java/com/ysiken/music/core/player/DownsampledBitmapLoader.kt").readText()
+        assertTrue(loaderSource.contains("MediaMetadataRetriever"))
+        assertTrue(loaderSource.contains("loadThumbnail"))
     }
 
     @Test

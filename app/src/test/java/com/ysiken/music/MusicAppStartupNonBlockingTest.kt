@@ -3,6 +3,8 @@ package com.ysiken.music
 import android.app.Application
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -76,11 +78,8 @@ class MusicAppStartupNonBlockingTest {
 
         // Release warm-up and verify single-flight guard prevents duplicate runs
         allowWarmUpFinish.countDown()
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (job!!.isActive && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10L)
-        }
-        assertFalse("Warm-up job should finish once unblocked", job.isActive)
+        runBlocking { withTimeout(5_000L) { job!!.join() } }
+        assertFalse("Warm-up job should finish once unblocked", job!!.isActive)
 
         app.scheduleNativeWarmUp()
         assertEquals("Warm-up guard must run task at most once", 1, executionCount.get())
@@ -94,14 +93,11 @@ class MusicAppStartupNonBlockingTest {
         val app = createAttachedMusicApp(baseContext)
 
         val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
         app.nativeWarmUpDispatcher = Dispatchers.IO
         app.nativeWarmUpTask = {
             entered.countDown()
-            try {
-                Thread.sleep(5_000L)
-            } catch (_: InterruptedException) {
-                // Expected cancellation
-            }
+            released.await(5, TimeUnit.SECONDS)
             false
         }
 
@@ -111,6 +107,7 @@ class MusicAppStartupNonBlockingTest {
         assertNotNull(job)
 
         app.onTerminate()
+        released.countDown()
         assertTrue("onTerminate must cancel pending native warm-up job", job!!.isCancelled)
     }
 }

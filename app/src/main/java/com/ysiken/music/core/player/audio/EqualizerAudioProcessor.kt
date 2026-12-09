@@ -348,6 +348,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val previous = snapshot
         if (previous == null ||
             previous.enabled != desiredSettings.enabled ||
+            previous.preamp != preampGain ||
             previous.bandGainsDb != gains ||
             previous.sampleRate != sampleRate ||
             previous.channelCount != channelCount

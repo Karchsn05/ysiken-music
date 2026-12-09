@@ -67,7 +67,10 @@ class PlaylistImporter @Inject constructor(
             var targetUrl = url
             var parsed = PlaylistLinkParser.parse(targetUrl)
             if (url.contains("link.deezer.com") || url.contains("dzr.page.link") || url.contains("spotify.link") || parsed is PlaylistLinkParser.Parsed.Unsupported) {
-                val resolved = runCatching { innertubeClient.resolveRedirectUrl(url) }.getOrDefault(url)
+                // WP-09 (sınıf 1): redirect çözümünde CE yutulmaz; diğer hatalarda URL fallback'i korunur.
+                val resolved = runCatching { innertubeClient.resolveRedirectUrl(url) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrDefault(url)
                 targetUrl = resolved
                 parsed = PlaylistLinkParser.parse(targetUrl)
             }

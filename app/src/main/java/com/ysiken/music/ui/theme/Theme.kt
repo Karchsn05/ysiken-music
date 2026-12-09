@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.ysiken.music.R
+import com.ysiken.music.domain.model.ThemeModeId
 
 val TextPrimary = Color(0xFFF5F5F5)
 val TextSecondary = Color(0xFFA6A6A6)
@@ -224,56 +225,48 @@ enum class AppThemeMode(
         id = "RED",
         title = "Kırmızı",
         description = "Logodaki kırmızı (#991616)",
-        swatchPrimary = Color(0xFF991616),
+        swatchPrimary = Color(ThemeModeId.RED.accentArgb),
         swatchSecondary = Color(0xFF991616),
     ),
     FUCHSIA(
         id = "FUCHSIA",
         title = "Fuşya",
         description = "Siber fuşya (#FF007F)",
-        swatchPrimary = Color(0xFFFF007F),
+        swatchPrimary = Color(ThemeModeId.FUCHSIA.accentArgb),
         swatchSecondary = Color(0xFFFF007F),
     ),
     AMBER(
         id = "AMBER",
         title = "Amber",
         description = "Retro CRT amber (#FFB020)",
-        swatchPrimary = Color(0xFFFFB020),
+        swatchPrimary = Color(ThemeModeId.AMBER.accentArgb),
         swatchSecondary = Color(0xFFFFB020),
     ),
     TURQUOISE(
         id = "TURQUOISE",
         title = "Turkuaz",
         description = "Kutup nanesi (#7CF0D8)",
-        swatchPrimary = Color(0xFF7CF0D8),
+        swatchPrimary = Color(ThemeModeId.TURQUOISE.accentArgb),
         swatchSecondary = Color(0xFF7CF0D8),
     ),
     CORAL(
         id = "CORAL",
         title = "Mercan",
         description = "Gün batımı mercanı (#FF7A5C)",
-        swatchPrimary = Color(0xFFFF7A5C),
+        swatchPrimary = Color(ThemeModeId.CORAL.accentArgb),
         swatchSecondary = Color(0xFFFF7A5C),
     ),
     PURPLE(
         id = "PURPLE",
         title = "Mor",
         description = "Lavanta moru (#B388FF)",
-        swatchPrimary = Color(0xFFB388FF),
+        swatchPrimary = Color(ThemeModeId.PURPLE.accentArgb),
         swatchSecondary = Color(0xFFB388FF),
     );
 
     companion object {
         fun fromId(id: String?): AppThemeMode {
-            return when (id?.uppercase()) {
-                "RED", "KIRMIZI" -> RED
-                "FUCHSIA", "FUSYA", "RETRO_SYNTHWAVE", "PEMBE", "PINK" -> FUCHSIA
-                "AMBER", "AMBER_TERMINAL" -> AMBER
-                "TURQUOISE", "TURKUAZ", "ARCTIC_MINT" -> TURQUOISE
-                "CORAL", "MERCAN", "SUNSET_JAM" -> CORAL
-                "PURPLE", "MOR", "VIOLET", "VIOLET_HAZE" -> PURPLE
-                else -> RED // PASTEL_PIXEL veya bilinmeyenler doğrudan varsayılan RED'e düşer
-            }
+            return entries.firstOrNull { it.id == ThemeModeId.fromId(id).id } ?: RED
         }
 
         // Geriye dönük uyumluluk alias'ları

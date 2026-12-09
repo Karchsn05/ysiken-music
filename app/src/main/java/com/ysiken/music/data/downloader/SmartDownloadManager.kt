@@ -51,10 +51,10 @@ class SmartDownloadManager @Inject constructor(
                 .distinctUntilChanged()
                 .collect { (shouldSyncLiked, shouldRunMix, _) ->
                     if (shouldSyncLiked) {
-                        runCatching { syncLikedSongsIfEnabled() }
+                        runCatchingCancellable { syncLikedSongsIfEnabled() }
                     }
                     if (shouldRunMix) {
-                        runCatching { runSmartOfflineMixIfEligible() }
+                        runCatchingCancellable { runSmartOfflineMixIfEligible() }
                     }
                 }
         }
@@ -70,7 +70,7 @@ class SmartDownloadManager @Inject constructor(
             return@withContext 0
         }
         val since = System.currentTimeMillis() - THIRTY_DAYS_MS
-        val candidates = runCatching {
+        val candidates = runCatchingCancellable {
             libraryRepository.smartOfflineMixCandidates(
                 since = since,
                 minPlays = MIN_OFFLINE_MIX_PLAYS,
@@ -80,7 +80,7 @@ class SmartDownloadManager @Inject constructor(
         if (candidates.isEmpty()) return@withContext 0
 
         val quotaBytes = settings.smartOfflineMixQuotaMb.toLong().coerceAtLeast(0L) * 1024L * 1024L
-        val currentMixDownloadedBytes = runCatching {
+        val currentMixDownloadedBytes = runCatchingCancellable {
             libraryRepository.smartOfflineMixDownloadedBytes(since = since, minPlays = MIN_OFFLINE_MIX_PLAYS)
         }.getOrDefault(0L)
 
@@ -118,7 +118,7 @@ class SmartDownloadManager @Inject constructor(
         if (!settings.autoDownloadLiked || !connectivityPolicy.allowBackgroundDownloadNow()) {
             return@withContext 0
         }
-        val candidates = runCatching { libraryRepository.likedNotDownloadedSongs() }
+        val candidates = runCatchingCancellable { libraryRepository.likedNotDownloadedSongs() }
             .getOrDefault(emptyList())
         if (candidates.isEmpty()) return@withContext 0
         candidates.forEach { entity ->
@@ -137,7 +137,7 @@ class SmartDownloadManager @Inject constructor(
      * @return kuyruğa alınan şarkı sayısı
      */
     suspend fun syncPlaylistOffline(playlistId: Long): Int = withContext(Dispatchers.IO) {
-        val songs = runCatching { libraryRepository.playlistSongs(playlistId).first() }
+        val songs = runCatchingCancellable { libraryRepository.playlistSongs(playlistId).first() }
             .getOrDefault(emptyList())
         val notDownloaded = songs.filter { !it.downloaded }
         notDownloaded.forEach { entity ->
@@ -160,7 +160,7 @@ class SmartDownloadManager @Inject constructor(
             .getOrDefault(emptySet())
         if (cachedIds.isEmpty()) return@withContext 0
 
-        val entities = runCatching { libraryRepository.getSongsByIds(cachedIds.toList()) }
+        val entities = runCatchingCancellable { libraryRepository.getSongsByIds(cachedIds.toList()) }
             .getOrDefault(emptyList())
         val toSave = entities.filter { !it.downloaded }
         toSave.forEach { entity ->
@@ -214,4 +214,16 @@ internal fun <T> computeOfflineMixSelection(
     val maxCount = (remainingBytes / estimatedSongBytes).coerceAtMost(eligible.size.toLong()).toInt()
     if (maxCount <= 0) return emptyList()
     return eligible.take(maxCount)
+}
+
+// WP-09 (sınıf 1): suspend DAO çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla default döner (arka plan best-effort korunur).
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 }

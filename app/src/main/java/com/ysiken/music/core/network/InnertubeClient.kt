@@ -20,7 +20,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import java.io.IOException
+import java.net.URLEncoder
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -185,6 +189,24 @@ class InnertubeClient @Inject constructor(
 ) {
     constructor() : this(null)
 
+    companion object {
+        /** Innertube API JSON yanıtları (`postOnce`/`postForm`/`refreshVisitorData`) için üst sınır: 16 MiB. */
+        const val MAX_API_RESPONSE_BYTES = 16L * 1024 * 1024
+
+        /** HTML yanıtları (`getBody`) için üst sınır: 16 MiB. */
+        const val MAX_HTML_RESPONSE_BYTES = 16L * 1024 * 1024
+
+        /**
+         * Player betiği (`getBytes`, ~4 MB `base.js`) için üst sınır: 32 MiB.
+         * Gerçek `base.js` boyutunun üzerinde güvenlik payı bırakır; sınırsız
+         * bellek büyümesini engeller.
+         */
+        const val MAX_SCRIPT_BYTES = 32L * 1024 * 1024
+
+        /** `Retry-After` üst sınırı: sunucu ne derse desin 10 dakikadan uzun soğuma uygulanmaz. */
+        const val MAX_RETRY_AFTER_MS = 10 * 60 * 1000L
+    }
+
     val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
 
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -240,7 +262,7 @@ class InnertubeClient @Inject constructor(
             .build()
         try {
             http.newCall(request).await().use { resp ->
-                val str = resp.body?.string().orEmpty()
+                val str = resp.body?.readBoundedString(MAX_API_RESPONSE_BYTES, "visitorData").orEmpty()
                 val parsed = json.parseToJsonElement(str) as? JsonObject
                 val vd = (parsed?.get("responseContext") as? JsonObject)
                     ?.get("visitorData")
@@ -265,6 +287,8 @@ class InnertubeClient @Inject constructor(
         client: ClientContext,
         body: JsonObject,
         extraParams: Map<String, String> = emptyMap(),
+        maxAttempts: Int = 3,
+        poToken: String? = null,
     ): JsonObject {
         // Read-only endpoints (search/browse/player/next) are safe to retry on
         // transient connection failures and HTTP 408; other 4xx answers are final.
@@ -272,11 +296,12 @@ class InnertubeClient @Inject constructor(
         while (true) {
             attempt++
             try {
-                return withContext(Dispatchers.IO) { postOnce(endpoint, client, body, extraParams) }
+                return withContext(Dispatchers.IO) { postOnce(endpoint, client, body, extraParams, poToken) }
             } catch (e: IOException) {
                 if (e is OfflineException) throw e
-                if (attempt >= 3 ||
-                    (e is HttpStatusException && e.statusCode in 400..499 && e.statusCode != 408)
+                if (attempt >= maxAttempts.coerceAtLeast(1) ||
+                    (e is HttpStatusException && e.statusCode in 400..499 && e.statusCode != 408) ||
+                    (e is HttpStatusException && e.statusCode in setOf(429, 503) && e.retryAfterMs != null)
                 ) throw e
                 if (attempt == 1) {
                     try {
@@ -297,8 +322,12 @@ class InnertubeClient @Inject constructor(
         client: ClientContext,
         body: JsonObject,
         extraParams: Map<String, String>,
+        poToken: String? = null,
     ): JsonObject {
         val url = StringBuilder(client.baseUrl).append(endpoint).append("?prettyPrint=false")
+        if (poToken != null) {
+            url.append("&pot=").append(URLEncoder.encode(poToken, "UTF-8"))
+        }
         extraParams.forEach { (k, v) -> url.append('&').append(k).append('=').append(v) }
 
         val payload = buildJsonObject {
@@ -321,9 +350,16 @@ class InnertubeClient @Inject constructor(
             .build()
 
         http.newCall(request).await().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.body?.readBoundedString(
+                MAX_API_RESPONSE_BYTES,
+                "Innertube $endpoint",
+            ).orEmpty()
             if (!response.isSuccessful) {
-                throw HttpStatusException("Innertube $endpoint failed: HTTP ${response.code}", response.code)
+                throw HttpStatusException(
+                    "Innertube $endpoint failed: HTTP ${response.code}",
+                    response.code,
+                    parseRetryAfterMs(response.header("Retry-After"), System.currentTimeMillis()),
+                )
             }
             if (text.isBlank()) throw IOException("Innertube $endpoint returned an empty body")
             return try {
@@ -342,7 +378,7 @@ class InnertubeClient @Inject constructor(
             }.build()
             http.newCall(request).await().use { response ->
                 if (!response.isSuccessful) throw IOException("GET $url failed: HTTP ${response.code}")
-                response.body?.string().orEmpty()
+                response.body?.readBoundedString(MAX_HTML_RESPONSE_BYTES, "HTML").orEmpty()
             }
         }
 
@@ -362,7 +398,7 @@ class InnertubeClient @Inject constructor(
             .build()
         http.newCall(request).await().use { response ->
             if (!response.isSuccessful) throw IOException("POST $url failed: HTTP ${response.code}")
-            response.body?.string().orEmpty()
+            response.body?.readBoundedString(MAX_API_RESPONSE_BYTES, "Innertube form API").orEmpty()
         }
     }
 
@@ -370,7 +406,7 @@ class InnertubeClient @Inject constructor(
         val request = Request.Builder().url(url).header("User-Agent", Clients.WEB_REMIX.userAgent).build()
         http.newCall(request).await().use { response ->
             if (!response.isSuccessful) throw IOException("GET $url failed: HTTP ${response.code}")
-            response.body?.bytes() ?: ByteArray(0)
+            response.body?.readBounded(MAX_SCRIPT_BYTES, "Player betiği") ?: ByteArray(0)
         }
     }
 
@@ -405,7 +441,74 @@ class InnertubeClient @Inject constructor(
     }
 }
 
-private class HttpStatusException(message: String, val statusCode: Int) : IOException(message)
+/**
+ * Yanıt gövdesini [maxBytes] baytı aşmadan okur.
+ *
+ * İçerik uzunluğu biliniyorsa önce o kontrol edilir; bilinmiyorsa Okio
+ * tamponu `maxBytes + 1` bayt ile sınırlanarak akışın sınırdan fazla veri
+ * içerip içermediği yalnızca bir bayt fazlasını tamponlayarak anlaşılır.
+ * Gövde gereksiz yere tamamen belleğe alınmaz; sınır aşımında [IOException]
+ * fırlatılır ve mesajda [label] ile sınır değeri yer alır.
+ */
+internal fun ResponseBody.readBounded(maxBytes: Long, label: String): ByteArray {
+    val limit = maxBytes.coerceAtLeast(0L)
+    if (contentLength() > limit) {
+        throw IOException("$label yanıtı boyut sınırını aştı (> $limit bayt)")
+    }
+    val bufferedSource = source()
+    val probeBytes = if (limit == Long.MAX_VALUE) limit else limit + 1
+    if (bufferedSource.request(probeBytes)) {
+        throw IOException("$label yanıtı boyut sınırını aştı (> $limit bayt)")
+    }
+    return bufferedSource.readByteArray()
+}
+
+/**
+ * [readBounded] ile sınırlı okumanın metin varyantı. Medya türünde belirtilen
+ * karakter kümesi korunur; belirtilmemişse UTF-8 kullanılır.
+ */
+internal fun ResponseBody.readBoundedString(maxBytes: Long, label: String): String {
+    val charset = contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+    return String(readBounded(maxBytes, label), charset)
+}
+
+internal class HttpStatusException(
+    message: String,
+    val statusCode: Int,
+    val retryAfterMs: Long? = null,
+) : IOException(message)
+
+/** `Retry-After` üst sınırı (10 dakika); [parseRetryAfterMs] tavanı ve `InnertubeClient` companion sabiti aynı değer. */
+internal const val MAX_RETRY_AFTER_MS = 10 * 60 * 1000L
+
+/**
+ * `Retry-After` başlığını milisaniyeye çözer (saf fonksiyon).
+ *
+ * Boş/null başlık ve çözümlenemeyen değer `null` döner. Tamsayı saniye
+ * değeri saniyeye çevrilir (negatif değer 0); HTTP-date (RFC 1123) değeri
+ * `[nowMs]` anına göre kalan süreye çevrilir (geçmiş tarih 0). Sonuç
+ * [MAX_RETRY_AFTER_MS] ile tavanlanır.
+ */
+internal fun parseRetryAfterMs(header: String?, nowMs: Long): Long? {
+    val trimmed = header?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    trimmed.toLongOrNull()?.let { seconds ->
+        return if (seconds <= 0L) {
+            0L
+        } else {
+            (seconds.coerceAtMost(MAX_RETRY_AFTER_MS / 1000L) * 1000L)
+                .coerceAtMost(MAX_RETRY_AFTER_MS)
+        }
+    }
+    val dateMs = try {
+        ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+            .toInstant()
+            .toEpochMilli()
+    } catch (_: Exception) {
+        return null
+    }
+    return (dateMs - nowMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
+}
 
 suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }

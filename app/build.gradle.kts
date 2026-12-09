@@ -50,8 +50,8 @@ android {
         minSdk = 26
         // Android 17 / API 37 hedefi. Edge-to-edge/inset uyumu mevcut.
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.0.3"
+        versionCode = 8
+        versionName = "1.0.4"
     }
 
     signingConfigs {

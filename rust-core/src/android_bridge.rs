@@ -2,11 +2,17 @@ use crate::buffer::flat_store::{FlatSongReader, FlatSongRecord};
 use crate::cipher::{self, apply_ops, validate_script_ptr, NativePlayerScript};
 use crate::jni_guard;
 use crate::search::matcher::{normalize_turkish, rank_records};
-use crate::{palette, shazam, waveform};
+use crate::{palette, shazam};
 use byteorder::{ByteOrder, LittleEndian};
 use jni::objects::{JByteBuffer, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
+
+/// JNI'den gelen negatif/aşırı uzunlukları doğrudan-buffer kapasitesine
+/// güvenle sınırlar.
+fn clamp_len(len: jint, cap: usize) -> usize {
+    (len.max(0) as usize).min(cap)
+}
 
 /// Validates and extracts the raw pointer and capacity of a DirectByteBuffer.
 /// Throws java/lang/IllegalArgumentException if the buffer object is null,
@@ -164,7 +170,7 @@ pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeRank
             Ok(res) => res,
             Err(_) => return -1,
         };
-        let safe_in_size = (in_size.max(0) as usize).min(in_cap);
+        let safe_in_size = clamp_len(in_size, in_cap);
         if safe_in_size == 0 {
             return 0;
         }
@@ -226,7 +232,7 @@ pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeGene
             Err(_) => return std::ptr::null_mut(),
         };
         // i16 örnek sayısı; kapasite dışına taşma asla okunmaz
-        let count = (sample_count.max(0) as usize).min(cap / 2);
+        let count = clamp_len(sample_count, cap / 2);
         if count == 0 {
             return std::ptr::null_mut();
         }
@@ -259,7 +265,7 @@ pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativePars
             Ok(res) => res,
             Err(_) => return 0,
         };
-        let len = (js_len.max(0) as usize).min(cap);
+        let len = clamp_len(js_len, cap);
         if len == 0 {
             return 0;
         }
@@ -342,51 +348,6 @@ pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeFree
 }
 
 
-/// Extracts waveform peak samples (0.0..1.0) into `out_waveform_buffer`.
-#[no_mangle]
-pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeExtractWaveform(
-    mut env: JNIEnv,
-    _class: JClass,
-    samples_buffer: JByteBuffer,
-    sample_count: jint,
-    chunk_size: jint,
-    out_waveform_buffer: JByteBuffer,
-) -> jint {
-    jni_safe_call!(env, -1, {
-        let (in_ptr, in_cap) = match get_direct_buffer_checked(&mut env, &samples_buffer, "samples_buffer") {
-            Ok(res) => res,
-            Err(_) => return -1,
-        };
-        let count = (sample_count.max(0) as usize).min(in_cap / 2);
-        if count == 0 || chunk_size <= 0 {
-            return 0;
-        }
-
-        let (out_ptr, out_cap) = match get_direct_buffer_checked(&mut env, &out_waveform_buffer, "out_waveform_buffer") {
-            Ok(res) => res,
-            Err(_) => return -1,
-        };
-
-        let max_peaks = (out_cap / std::mem::size_of::<f32>())
-            .min(waveform::MAX_WAVEFORM_POINTS);
-        if max_peaks == 0 {
-            return 0;
-        }
-        let mut peaks = vec![0.0_f32; max_peaks];
-        let sample_bytes = unsafe { std::slice::from_raw_parts(in_ptr, count * 2) };
-        let written = waveform::extract_waveform_from_bytes(
-            sample_bytes,
-            chunk_size as usize,
-            &mut peaks,
-        );
-        unsafe {
-            jni_guard::write_unaligned_values(out_ptr, &peaks[..written]);
-        }
-
-        written as jint
-    })
-}
-
 /// Extracts dominant ARGB colors from pixel buffer.
 #[no_mangle]
 pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeExtractPalette(
@@ -402,7 +363,7 @@ pub extern "system" fn Java_com_ysiken_music_core_native_NativeBridge_nativeExtr
             Ok(res) => res,
             Err(_) => return -1,
         };
-        let count = (pixel_count.max(0) as usize).min(in_cap / 4);
+        let count = clamp_len(pixel_count, in_cap / 4);
         if count == 0 || k <= 0 {
             return 0;
         }
@@ -531,11 +492,14 @@ mod tests {
 
     #[test]
     fn jni_capacity_clamping_prevents_out_of_bounds_slices() {
-        let cap: usize = 64;
-        let negative_len: jint = -10;
-        let oversized_len: jint = 1024;
-        assert_eq!((negative_len.max(0) as usize).min(cap), 0);
-        assert_eq!((oversized_len.max(0) as usize).min(cap), 64);
+        assert_eq!(clamp_len(-10, 64), 0);
+        assert_eq!(clamp_len(1024, 64), 64);
+        assert_eq!(clamp_len(10, 64), 10);
+        assert_eq!(clamp_len(0, 0), 0);
+        assert_eq!(clamp_len(i32::MAX, 64), 64);
+        assert_eq!(clamp_len(10, 0), 0);
+        assert_eq!(clamp_len(-10, 0), 0);
+        assert_eq!(clamp_len(i32::MAX, 0), 0);
     }
 
     #[test]

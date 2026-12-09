@@ -34,6 +34,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import com.ysiken.music.MainActivity
 import com.ysiken.music.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -339,6 +340,8 @@ object MediaWidgetBridge {
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: yeni render eski işi iptal edince hata loglanmaz
             } catch (t: Throwable) {
                 Log.w(TAG, "Servis kapanış widget render hatası: ${t.message}")
             }
@@ -373,6 +376,8 @@ object MediaWidgetBridge {
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal yutulmaz
             } catch (t: Throwable) {
                 Log.w(TAG, "Widget temizleme render hatası: ${t.message}")
             }
@@ -995,6 +1000,8 @@ object MediaWidgetBridge {
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal yutulmaz (finally yine in-flight'ı temizler)
             } catch (e: Throwable) {
                 Log.w(TAG, "Kapak indirme hatası: ${e.message}")
             } finally {

@@ -2,17 +2,18 @@ package com.ysiken.music.core.player
 
 import com.ysiken.music.di.ApplicationScope
 import com.ysiken.music.domain.repository.LibraryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -23,6 +24,11 @@ import javax.inject.Singleton
  * İndirilen yerel dosyaları ([LibraryRepository.downloadedFilesIncludingHidden]) ve
  * SimpleCache tam-önbellek revizyonlarını ([CacheManager.revision]) arka planda dinleyerek
  * [playableIds], [downloadedIds] ve [cachedIds] akışlarını anlık tutar.
+ *
+ * D2 tek-yazıcı kuralı: [_playableIds] yalnızca tek combine korutini tarafından yazılır.
+ * İndirilenler korutini yalnız [_downloadedIds]'i, cache korutini ve
+ * [notifyStreamClosed] yalnız [_cachedIds]'i yazar; birleşim her zaman en güncel iki
+ * kümeden yeniden hesaplanır, böylece eşzamanlı yazımlar birbirinin güncellemesini ezemez.
  */
 @Singleton
 class PlayableIndex @Inject constructor(
@@ -30,13 +36,15 @@ class PlayableIndex @Inject constructor(
     private val cacheManager: CacheManager,
     @ApplicationScope private val appScope: CoroutineScope,
 ) {
-    private val localFiles = ConcurrentHashMap<String, File>()
+    @Volatile
+    private var localFiles: Map<String, File> = emptyMap()
 
     private val _downloadedIds = MutableStateFlow<Set<String>>(emptySet())
     private val _cachedIds = MutableStateFlow<Set<String>>(emptySet())
     private val _playableIds = MutableStateFlow<Set<String>>(emptySet())
-    private val initialDownloadsLoaded = CompletableDeferred<Unit>()
-    private val initialCacheLoaded = CompletableDeferred<Unit>()
+    private val downloadsReady = MutableStateFlow(false)
+    private val cacheReady = MutableStateFlow(false)
+    private val initialSnapshot = CompletableDeferred<Set<String>>()
 
     val playableIds: StateFlow<Set<String>> = _playableIds.asStateFlow()
     val downloadedIds: StateFlow<Set<String>> = _downloadedIds.asStateFlow()
@@ -47,12 +55,25 @@ class PlayableIndex @Inject constructor(
      * build a one-time candidate list.
      */
     suspend fun awaitInitialSnapshot(): Set<String> {
-        initialDownloadsLoaded.await()
-        initialCacheLoaded.await()
-        return _playableIds.value
+        return initialSnapshot.await()
     }
 
     init {
+        // TEK YAZICI: _playableIds'yi yalnız bu combine korutini yazar.
+        // KRİTİK: initialSnapshot yalnız downloadsReady && cacheReady iken ve
+        // _playableIds.value yazıldıktan SONRA tamamlanır; aksi halde başlangıçtaki
+        // emptySet() değeri erken snapshot olarak tamamlanır ve çağıranlar boş listeyle ilerler.
+        appScope.launch(Dispatchers.IO) {
+            combine(_downloadedIds, _cachedIds, downloadsReady, cacheReady) { downloaded, cached, dReady, cReady ->
+                val playable = downloaded + cached
+                _playableIds.value = playable
+                if (dReady && cReady) {
+                    initialSnapshot.complete(playable)
+                }
+                playable
+            }.collect { }
+        }
+
         appScope.launch(Dispatchers.IO) {
             try {
                 libraryRepository.downloadedFilesIncludingHidden().collect { rows ->
@@ -70,29 +91,34 @@ class PlayableIndex @Inject constructor(
                             }
                         }
                     }
-                    localFiles.keys.retainAll(freshFiles.keys)
-                    localFiles.putAll(freshFiles)
+                    // Tek referans değişimi: çok aşamalı güncelleme penceresi yok.
+                    localFiles = freshFiles
                     _downloadedIds.value = visibleDownloaded
-                    _playableIds.value = visibleDownloaded + _cachedIds.value
-                    initialDownloadsLoaded.complete(Unit)
+                    downloadsReady.value = true
                 }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
             } finally {
-                initialDownloadsLoaded.complete(Unit)
+                downloadsReady.value = true
             }
         }
 
         appScope.launch(Dispatchers.IO) {
-            val initial = runCatching { cacheManager.fullyCachedVideoIds() }.getOrDefault(emptySet())
-            _cachedIds.value = initial
-            _playableIds.value = _downloadedIds.value + initial
-            initialCacheLoaded.complete(Unit)
+            try {
+                // WP-09: tarama hatasında önceki küme boş kümeyle ezilmez (süreklilik korunur).
+                val initial = runCatching { cacheManager.fullyCachedVideoIds() }.getOrNull()
+                if (initial != null) _cachedIds.value = initial
+            } finally {
+                cacheReady.value = true
+            }
 
             cacheManager.revision
                 .debounce(1_000L)
                 .collect {
-                    val full = runCatching { cacheManager.fullyCachedVideoIds() }.getOrDefault(emptySet())
-                    _cachedIds.value = full
-                    _playableIds.value = _downloadedIds.value + full
+                    // WP-09: tarama hatasında önceki küme boş kümeyle ezilmez (süreklilik korunur).
+                    val full = runCatching { cacheManager.fullyCachedVideoIds() }.getOrNull()
+                    if (full != null) _cachedIds.value = full
                 }
         }
     }
@@ -122,7 +148,6 @@ class PlayableIndex @Inject constructor(
             appScope.launch(Dispatchers.IO) {
                 if (cacheManager.isFullyCached(videoId)) {
                     _cachedIds.update { it + videoId }
-                    _playableIds.value = _downloadedIds.value + _cachedIds.value
                 }
             }
         }

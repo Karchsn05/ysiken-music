@@ -11,6 +11,7 @@ import com.ysiken.music.domain.repository.DownloadRepository
 import com.ysiken.music.domain.repository.LibraryRepository
 import com.ysiken.music.domain.repository.MusicRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -84,20 +85,30 @@ class BrowseViewModel @Inject constructor(
                 val artistName = browseId.removePrefix("artist:").trim()
                 val realId = runCatching {
                     musicRepository.searchFiltered(artistName, "EgWKAQIgAWoSEAUQCRADEAoQBBAQEA4QFRAR")
+                        .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal fallback aramaya düşmez
                         .getOrNull()?.artists?.firstOrNull()?.browseId
-                }.getOrNull() ?: runCatching {
+                }.onFailure { if (it is CancellationException) throw it } // WP-09 S1
+                    .getOrNull() ?: runCatching {
                     musicRepository.search(artistName)
+                        .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal fallback aramaya düşmez
                         .getOrNull()?.shelves?.flatMap { it.artists }?.firstOrNull()?.browseId
-                }.getOrNull()
+                }.onFailure { if (it is CancellationException) throw it } // WP-09 S1
+                    .getOrNull()
 
                 if (!realId.isNullOrBlank()) {
                     musicRepository.browse(realId)
                         .onSuccess { _result.value = it }
-                        .onFailure { _error.value = friendlyBrowseError(it) }
+                        .onFailure { t ->
+                            if (t is CancellationException) throw t // WP-09 S1: iptal hata durumuna düşmez
+                            _error.value = friendlyBrowseError(t)
+                        }
                 } else {
                     val songs = runCatching {
-                        musicRepository.search(artistName).getOrNull()?.shelves?.flatMap { it.songs }.orEmpty()
-                    }.getOrDefault(emptyList())
+                        musicRepository.search(artistName)
+                            .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal boş listeye düşmez
+                            .getOrNull()?.shelves?.flatMap { it.songs }.orEmpty()
+                    }.onFailure { if (it is CancellationException) throw it } // WP-09 S1
+                        .getOrDefault(emptyList())
 
                     if (songs.isNotEmpty()) {
                         _result.value = BrowseResult.ArtistDetail(
@@ -118,7 +129,10 @@ class BrowseViewModel @Inject constructor(
                     .onSuccess { _result.value = it }
                     // E8 (REV9/P2-4): ham istisna metni UI'ya sızmez — Türkçe kısa mesaj;
                     // ham mesaj Log.w'ye.
-                    .onFailure { _error.value = friendlyBrowseError(it) }
+                    .onFailure { t ->
+                        if (t is CancellationException) throw t // WP-09 S1: iptal hata durumuna düşmez
+                        _error.value = friendlyBrowseError(t)
+                    }
             }
             _loading.value = false
         }

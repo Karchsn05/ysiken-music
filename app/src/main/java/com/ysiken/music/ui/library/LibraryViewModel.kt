@@ -417,7 +417,14 @@ class LibraryViewModel @Inject constructor(
             // Cihazdaki şarkıları da kitaplık arama sonuçlarına ekle
             if (deviceAudioRepository.hasReadPermission()) {
                 val deviceTracks = (deviceAudioState.value as? DeviceAudioLibraryState.Ready)?.tracks
-                    ?: try { deviceAudioRepository.queryTracks() } catch (_: Throwable) { emptyList() }
+                    // WP-09 S1: queryTracks suspend'dir; iptal boş listeye düşmez (bayat arama yeni durumu ezmez)
+                    ?: try {
+                        deviceAudioRepository.queryTracks()
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 val normQuery = com.ysiken.music.util.TurkishDiacriticNormalizer.normalize(trimmed)
                 val matchingDevice = if (normQuery.isEmpty()) {
                     emptyList()

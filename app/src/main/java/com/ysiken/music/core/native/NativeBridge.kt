@@ -447,51 +447,6 @@ object NativeBridge {
 
 
     /**
-     * Extracts normalized peak waveform points (0.0..1.0) using ARM64 NEON SIMD.
-     */
-    fun extractWaveform(samples: ShortArray, chunkSize: Int): FloatArray? {
-        if (!isNativeAvailable || samples.isEmpty() || chunkSize <= 0) return null
-        return try {
-            val byteCount = samples.size * 2
-            var inBuf = threadLocalBuffer.get()!!
-            if (inBuf.capacity() < byteCount) {
-                inBuf = ByteBuffer.allocateDirect(byteCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-                threadLocalBuffer.set(inBuf)
-            }
-            inBuf.clear()
-            inBuf.asShortBuffer().put(samples)
-            inBuf.position(0)
-
-            val expectedPeaks = (samples.size + chunkSize - 1) / chunkSize
-            val outBytes = expectedPeaks * 4
-            var outBuf = threadLocalIndexBuffer.get()!!
-            if (outBuf.capacity() < outBytes) {
-                outBuf = ByteBuffer.allocateDirect(outBytes * 2).order(ByteOrder.LITTLE_ENDIAN)
-                threadLocalIndexBuffer.set(outBuf)
-            }
-            outBuf.clear()
-
-            val written = nativeExtractWaveform(
-                samplesBuffer = inBuf,
-                sampleCount = samples.size,
-                chunkSize = chunkSize,
-                outWaveformBuffer = outBuf,
-            )
-
-            if (written <= 0) return null
-            val result = FloatArray(written)
-            outBuf.position(0)
-            outBuf.asFloatBuffer().get(result)
-            result
-        } catch (t: Throwable) {
-            Log.e(TAG, "nativeExtractWaveform failed: ${t.message}")
-            null
-        } finally {
-            autoShrinkThreadLocalBuffers()
-        }
-    }
-
-    /**
      * Extracts dominant ARGB colors using ARM64 SIMD k-means.
      */
     fun extractPalette(pixels: IntArray, k: Int): IntArray? {
@@ -576,12 +531,6 @@ object NativeBridge {
     ): Boolean
     private external fun nativeDeobfuscateN(scrambled: String): String
 
-    private external fun nativeExtractWaveform(
-        samplesBuffer: ByteBuffer,
-        sampleCount: Int,
-        chunkSize: Int,
-        outWaveformBuffer: ByteBuffer,
-    ): Int
     private external fun nativeExtractPalette(
         pixelsBuffer: ByteBuffer,
         pixelCount: Int,

@@ -2,6 +2,7 @@ package com.ysiken.music.data.updater
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.io.File
 
 /**
  * GitHub Releases API'den dönen Release DTO modeli.
@@ -73,7 +74,24 @@ sealed interface UpdateUiState {
     data class UpToDate(val version: String, val checkedAtMillis: Long) : UpdateUiState
     data class Available(val updateInfo: AppUpdateInfo) : UpdateUiState
     data class Downloading(val progressPercent: Int) : UpdateUiState
-    data class Error(val message: String) : UpdateUiState
+    data class Error(val message: String, val releaseUrl: String? = null) : UpdateUiState
+}
+
+/**
+ * APK indirme ve doğrulama hattının durum makinesi (`UpdateApkDownloader` / `UpdateDownloadService`).
+ */
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+    data class Downloading(
+        val progressPercent: Int,
+        val bytesRead: Long = 0L,
+        val totalBytes: Long = -1L,
+    ) : UpdateDownloadState
+    data object Verifying : UpdateDownloadState
+    data class ReadyToInstall(val apkFile: File) : UpdateDownloadState
+    data class PermissionRequired(val apkFile: File, val releaseUrl: String) : UpdateDownloadState
+    data class Failed(val message: String, val releaseUrl: String? = null) : UpdateDownloadState
+    data object Cancelled : UpdateDownloadState
 }
 
 /**

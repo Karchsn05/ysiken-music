@@ -116,7 +116,6 @@ fun HomeScreen(
     backdrop: com.kyant.backdrop.Backdrop?,
     onOpenLibrary: () -> Unit = {},
     onOpenHiFi: () -> Unit = {},
-    onStartJam: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onBrowse: (String) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),

@@ -1,6 +1,8 @@
 package com.ysiken.music.core.network
 
 import com.ysiken.music.core.network.parser.BrowseParser
+import com.ysiken.music.core.network.potoken.NoopPoTokenProvider
+import com.ysiken.music.core.network.potoken.PoTokenProvider
 import com.ysiken.music.core.network.parser.NextParser
 import com.ysiken.music.core.network.parser.PlayerParser
 import com.ysiken.music.core.network.parser.PlayerResult
@@ -10,6 +12,7 @@ import com.ysiken.music.core.network.parser.asObj
 import com.ysiken.music.core.network.parser.obj
 import com.ysiken.music.core.network.parser.str
 import com.ysiken.music.domain.model.BrowseResult
+import com.ysiken.music.domain.model.QueuePage
 import com.ysiken.music.domain.model.SearchResult
 import com.ysiken.music.domain.model.Shelf
 import com.ysiken.music.domain.model.Song
@@ -22,8 +25,74 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Toplam HTTP deneme bütçesi: her `tryAcquire` tek bir player POST'una karşılık
+ * gelir; bütçe bitince hiç kimsenin ek deneme hakkı kalmaz.
+ */
+internal class RetryBudget(total: Int) {
+    private val remaining = AtomicInteger(total.coerceAtLeast(0))
+
+    /** Hak varsa bir deneme alır (`true`), yoksa almaz (`false`). */
+    fun tryAcquire(): Boolean {
+        while (true) {
+            val current = remaining.get()
+            if (current <= 0) return false
+            if (remaining.compareAndSet(current, current - 1)) return true
+        }
+    }
+
+    val exhausted: Boolean
+        get() = remaining.get() <= 0
+}
+
+/**
+ * Client bazlı soğuma (cooldown) kaydı: reddedilen/taşıma hatası alan client
+ * bir süre sona atılır; süre dolunca ya da başarıda temizlenir, orijinal sıra
+ * geri kazanılır.
+ */
+internal class ClientCooldown(
+    private val now: () -> Long = { System.currentTimeMillis() },
+) {
+    private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
+
+    fun markFailure(client: ClientContext, cooldownMs: Long) {
+        cooldownUntilMs[client.clientName] = now() + cooldownMs.coerceAtLeast(0L)
+    }
+
+    fun markSuccess(client: ClientContext) {
+        cooldownUntilMs.remove(client.clientName)
+    }
+
+    fun isCooling(client: ClientContext): Boolean = remainingMs(client) > 0L
+
+    fun remainingMs(client: ClientContext): Long {
+        val until = cooldownUntilMs[client.clientName] ?: return 0L
+        return (until - now()).coerceAtLeast(0L)
+    }
+
+    /**
+     * Soğumadaki client'ları sona (kararlı sıralama ile) atar; süresi dolanlar
+     * orijinal konumuna döner. Sıralama boyunca tek anlık saat değeri kullanılır.
+     */
+    fun ordered(clients: List<ClientContext>): List<ClientContext> {
+        val currentNow = now()
+        // Süresi dolan kayıtları temizle (harita sınırsız büyümesin).
+        val entriesIterator = cooldownUntilMs.entries.iterator()
+        while (entriesIterator.hasNext()) {
+            if (entriesIterator.next().value <= currentNow) entriesIterator.remove()
+        }
+        fun cooling(client: ClientContext): Boolean {
+            val until = cooldownUntilMs[client.clientName] ?: return false
+            return until > currentNow
+        }
+        return clients.sortedWith(compareBy { client -> if (cooling(client)) 1 else 0 })
+    }
+}
 
 /**
  * Facade over the YouTube Music internal API (youtubei/v1). Hybrid client strategy:
@@ -35,8 +104,23 @@ class Innertube @Inject constructor(
     private val client: InnertubeClient,
     private val cipher: CipherResolver,
 ) {
+    private val clientHealthTracker = ClientHealthTracker()
+
+    /** Sunucu `Retry-After` değerine göre soğuyan client'ları sona atan ikinci soğuma katmanı. */
+    private val clientCooldown = ClientCooldown()
+
+    /** Test dikişi: varsayılan no-op; gerçek minter ileride bunu uygular. */
+    internal var poTokenProvider: PoTokenProvider = NoopPoTokenProvider
 
     companion object {
+        /** Tek `player()` çağrısındaki toplam HTTP POST üst sınırı. */
+        const val MAX_PLAYER_HTTP_ATTEMPTS = 6
+
+        /** Playability reddi alan client'ın soğuma süresi (ms). */
+        const val RED_COOLDOWN_MS = 120_000L
+
+        /** Taşıma hatası alan client'ın soğuma süresi (ms). */
+        const val TRANSPORT_COOLDOWN_MS = 600_000L
         /**
          * YouTube Music "Songs" (Resmi Şarkılar) filtrelenmiş arama parametresi.
          * Resmi stüdyo kayıtlarını ve Topic kanallarını getirir.
@@ -272,15 +356,20 @@ class Innertube @Inject constructor(
      */
     suspend fun player(videoId: String, wantMuxed: Boolean = false): PlayerResult {
         var sts: Int? = null
-        val clients = if (wantMuxed) {
+        val baseClients = if (wantMuxed) {
             listOf(Clients.VISIONOS)
         } else {
             listOf(Clients.VISIONOS, Clients.ANDROID_NO_SDK, Clients.WEB_REMIX, Clients.IOS)
         }
+        // Soğumadaki client'lar sona atılır; soğumayanlar sağlık puanına göre
+        // sıralanır. Toplam player POST'u RetryBudget ile sınırlıdır
+        // (client başına 1 HTTP: post(maxAttempts = 1)).
+        val clients = clientCooldown.ordered(clientHealthTracker.ordered(baseClients))
+        val budget = RetryBudget(MAX_PLAYER_HTTP_ATTEMPTS)
         // visitorData tazelemesi player çağrısı başına en fazla 1 kez: 4 client
         // × 2 deneme patlaması tek tazelemeye indirgenir (rate-limit dostu).
         var visitorRefreshed = false
-        for (context in clients) {
+        clients@ for (context in clients) {
             if (context == Clients.WEB_REMIX && sts == null) {
                 sts = runCatchingCancellable { cipher.signatureTimestamp() }.getOrNull()
             }
@@ -300,8 +389,25 @@ class Innertube @Inject constructor(
             var attempt = 0
             while (attempt < 2) {
                 attempt++
-                val response = runCatchingCancellable { client.post("player", context, body) }.getOrNull()
-                    ?: break // taşıma hatası: post() kendi retry'ını yaptı → sıradaki client
+                if (!budget.tryAcquire()) break@clients // bütçe bitti: döngüden çık
+                val poToken = runCatchingCancellable { poTokenProvider.poToken(videoId) }.getOrNull()
+                val postResult = runCatchingCancellable {
+                    client.post("player", context, body, maxAttempts = 1, poToken = poToken)
+                }
+                val response = postResult.getOrNull()
+                if (response == null) {
+                    // taşıma hatası → sıradaki client; bu client soğumaya alınır.
+                    // Sunucu Retry-After verdiyse (429/503) en az RED soğuması kadar beklenir;
+                    // aksi halde mevcut taşıma soğuması aynen uygulanır.
+                    val httpFailure = postResult.exceptionOrNull() as? HttpStatusException
+                    val retryAfterMs = httpFailure?.retryAfterMs
+                    if (httpFailure != null && retryAfterMs != null) {
+                        clientCooldown.markFailure(context, maxOf(retryAfterMs, RED_COOLDOWN_MS))
+                    } else {
+                        clientHealthTracker.recordFailure(context, ClientFailureKind.TRANSPORT)
+                    }
+                    break
+                }
                 val result = withContext(Dispatchers.Default) {
                     PlayerParser.parse(
                         response,
@@ -309,13 +415,20 @@ class Innertube @Inject constructor(
                         deobfuscateN = { runCatchingCancellable { cipher.deobfuscateN(it) }.getOrNull() ?: it },
                     )
                 }
-                if (result.ok && result.formats.isNotEmpty()) return result
-                // Geçici teşhis (temp-diag): hangi client hangi sebeple red aldı.
+                if (result.ok && result.formats.isNotEmpty()) {
+                    clientHealthTracker.recordSuccess(context)
+                    clientCooldown.markSuccess(context)
+                    return result
+                }
+                // Playability reddi: bu client'ı soğumaya al, teşhis yaz.
+                clientHealthTracker.recordFailure(context, ClientFailureKind.RED)
                 android.util.Log.w(
                     "Innertube",
                     "player red: client=${context.clientName} status=${response.obj("playabilityStatus")?.str("status")} reason=${result.error}",
                 )
                 if (attempt == 1 && !visitorRefreshed) {
+                    // Bütçe yoksa visitor tazelemesi de yapılmaz; döngüden çık.
+                    if (budget.exhausted) break@clients
                     visitorRefreshed = true
                     runCatchingCancellable { client.refreshVisitorData() } // default: VISIONOS (kanıtlanmış uç)
                     continue // aynı client, taze visitorData ile 1 kez daha
@@ -335,7 +448,7 @@ class Innertube @Inject constructor(
         videoId: String,
         mode: com.ysiken.music.domain.model.RadioMode = com.ysiken.music.domain.model.RadioMode.STANDARD,
         continuation: String? = null,
-    ): NextParser.QueuePage {
+    ): QueuePage {
         val response = runCatchingCancellable {
             client.post(
                 endpoint = "next",
@@ -350,7 +463,7 @@ class Innertube @Inject constructor(
                     }
                 },
             )
-        }.getOrNull() ?: return NextParser.QueuePage(emptyList(), null)
+        }.getOrNull() ?: return QueuePage(emptyList(), null)
         val page = withContext(Dispatchers.Default) { NextParser.parseQueue(response) }
         val songs = if (continuation == null) {
             page.songs.filter { it.videoId != videoId }
@@ -361,7 +474,7 @@ class Innertube @Inject constructor(
     }
 
     /** Sanatçı radyosu: sanatçı bazlı sonsuz miks (RDAMEA...). */
-    suspend fun artistRadio(artistBrowseId: String): NextParser.QueuePage {
+    suspend fun artistRadio(artistBrowseId: String): QueuePage {
         val cleanId = artistBrowseId.removePrefix("UC")
         val playlistId = "RDAMEA$cleanId"
         val response = runCatchingCancellable {
@@ -373,7 +486,7 @@ class Innertube @Inject constructor(
                     put("params", com.ysiken.music.domain.model.RadioMode.STANDARD.param)
                 },
             )
-        }.getOrNull() ?: return NextParser.QueuePage(emptyList(), null)
+        }.getOrNull() ?: return QueuePage(emptyList(), null)
         return withContext(Dispatchers.Default) { NextParser.parseQueue(response) }
     }
 

@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ysiken.music.core.network.config.InnertubeConfigResolution
 import com.ysiken.music.core.network.config.RemoteConfigManager
+import android.net.Uri
+import com.ysiken.music.data.backup.BackupInfo
+import com.ysiken.music.data.backup.BackupRepository
+import com.ysiken.music.data.backup.RestoreOutcome
 import com.ysiken.music.data.auth.YouTubeAuthRepository
 import com.ysiken.music.data.auth.YouTubeAuthState
 import com.ysiken.music.data.jam.JamController
@@ -13,14 +17,20 @@ import com.ysiken.music.data.sync.SyncResult
 import com.ysiken.music.data.sync.SyncScope
 import com.ysiken.music.data.sync.YouTubeSyncEngine
 import com.ysiken.music.data.updater.AppUpdateInfo
+import com.ysiken.music.data.updater.InstallResult
+import com.ysiken.music.data.updater.UpdateDownloadState
 import com.ysiken.music.data.updater.UpdateRepository
 import com.ysiken.music.data.updater.UpdateUiState
+import com.ysiken.music.service.UpdateDownloadService
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
@@ -34,6 +44,7 @@ class SettingsViewModel @Inject constructor(
     private val remoteConfigManager: RemoteConfigManager,
     private val youTubeAuthRepository: YouTubeAuthRepository,
     private val youtubeSyncEngine: YouTubeSyncEngine,
+    private val backupRepository: BackupRepository,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
@@ -78,6 +89,11 @@ class SettingsViewModel @Inject constructor(
 
     private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+
+    private var lastAvailableInfo: AppUpdateInfo? = null
+    private var pendingPermissionApk: File? = null
+    private var pendingExpectedSha256: String? = null
+    private var activeExpectedSha256: String? = null
 
     // Faz 5b — eşitleme yalnız SyncScopeDialog onayından sonra çalışır.
     private val _syncUiState = MutableStateFlow<SyncUiState>(SyncUiState.Idle)
@@ -171,6 +187,10 @@ class SettingsViewModel @Inject constructor(
 
     // Not: Sesle şarkı bulma artık anahtarsız Shazam parmak izi protokolünü
     // kullanır (2026-10-05) — Ayarlar tarafında yapılandırma yoktur.
+    // WP-06: tek istisna rıza anahtarıdır; varsayılan KAPALI. Açma isteği
+    // önce açık rıza diyaloğunu ister (bkz. [shazamConsentToggle]).
+
+    fun setShazamConsent(enabled: Boolean) = settingsRepository.setShazamConsent(enabled)
 
     fun saveVkSession(user: String, token: String) = settingsRepository.saveVkSession(user, token)
     fun logoutVk() = settingsRepository.logoutVk()
@@ -243,6 +263,84 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    // --- Veri yedeği (BackupRepository) ---
+
+    /** Dışa aktarma veya geri yükleme sürerken true; UI butonları devre dışı kalır. */
+    private val _backupInProgress = MutableStateFlow(false)
+    val backupInProgress: StateFlow<Boolean> = _backupInProgress.asStateFlow()
+
+    /** Tek seferlik sonuç bildirimi; ekran gösterdikten sonra tüketir. */
+    private val _backupMessage = MutableStateFlow<BackupMessage?>(null)
+    internal val backupMessage: StateFlow<BackupMessage?> = _backupMessage.asStateFlow()
+
+    /** Seçilen yedek için yıkıcı onay diyaloğu beklerken true. */
+    private val _restoreConfirmPending = MutableStateFlow(false)
+    val restoreConfirmPending: StateFlow<Boolean> = _restoreConfirmPending.asStateFlow()
+
+    private var pendingRestoreUri: Uri? = null
+
+    fun exportBackup(uri: Uri) {
+        if (!_backupInProgress.compareAndSet(expect = false, update = true)) return
+        pendingRestoreUri = null
+        _restoreConfirmPending.value = false
+        _backupMessage.value = null
+        viewModelScope.launch {
+            try {
+                _backupMessage.value =
+                    exportResultDecision(backupRepository.exportDatabase(uri))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _backupMessage.value = backupFailureDecision(error)
+            } finally {
+                _backupInProgress.value = false
+            }
+        }
+    }
+
+    /**
+     * Dosya seçiminden SONRA çağrılır: geri yükleme HEMEN çalışmaz; önce
+     * yıkıcı onay diyaloğu açılır. Uri, onay verilene kadar ViewModel'de
+     * saklanır (yapılandırma değişiminde kaybolmaz).
+     */
+    fun requestRestoreConfirmation(uri: Uri) {
+        if (_backupInProgress.value) return
+        pendingRestoreUri = uri
+        _backupMessage.value = null
+        _restoreConfirmPending.value = true
+    }
+
+    fun cancelRestoreConfirmation() {
+        pendingRestoreUri = null
+        _restoreConfirmPending.value = false
+    }
+
+    /** Onay diyaloğundaki "Geri Yükle" sonrası tek geri yükleme çalışır. */
+    fun confirmRestore() {
+        val uri = pendingRestoreUri ?: return
+        if (!_backupInProgress.compareAndSet(expect = false, update = true)) return
+        pendingRestoreUri = null
+        _restoreConfirmPending.value = false
+        _backupMessage.value = null
+        viewModelScope.launch {
+            try {
+                _backupMessage.value =
+                    restoreResultDecision(backupRepository.importDatabase(uri))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _backupMessage.value = backupFailureDecision(error)
+            } finally {
+                _backupInProgress.value = false
+            }
+        }
+    }
+
+    /** Tek seferlik sonuç bildirimi gösterildikten sonra durumu temizler. */
+    fun consumeBackupMessage() {
+        _backupMessage.value = null
+    }
+
     init {
         // REV9/G4 — tercih↔gerçek mutabakatı: çöken/ölen servis onDestroy
         // telafisine GİREMEZ (REV8'de tam olarak buydu: process çöktü, tercih
@@ -259,12 +357,66 @@ class SettingsViewModel @Inject constructor(
                 settingsRepository.setFloatingRecognition(false)
             }
         }
+
+        viewModelScope.launch {
+            updateRepository.downloadState.collect { state ->
+                when (state) {
+                    is UpdateDownloadState.Idle -> Unit
+                    is UpdateDownloadState.Downloading -> {
+                        pendingPermissionApk = null
+                        _updateUiState.value = UpdateUiState.Downloading(state.progressPercent)
+                    }
+                    is UpdateDownloadState.Verifying -> {
+                        _updateUiState.value = UpdateUiState.Downloading(100)
+                    }
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        pendingPermissionApk = null
+                        pendingExpectedSha256 = null
+                        activeExpectedSha256 = null
+                        _updateUiState.value = UpdateUiState.Idle
+                    }
+                    is UpdateDownloadState.PermissionRequired -> {
+                        pendingPermissionApk = state.apkFile
+                        pendingExpectedSha256 = activeExpectedSha256 ?: lastAvailableInfo?.assetDigest
+                        _updateUiState.value = UpdateUiState.Error(
+                            message = "Kurulum izni gerekli — Ayarlar'dan izin verdikten sonra tekrar dokunun",
+                            releaseUrl = state.releaseUrl.ifBlank { lastAvailableInfo?.releaseUrl },
+                        )
+                    }
+                    is UpdateDownloadState.Failed -> {
+                        pendingPermissionApk = null
+                        pendingExpectedSha256 = null
+                        activeExpectedSha256 = null
+                        _updateUiState.value = UpdateUiState.Error(
+                            message = state.message,
+                            releaseUrl = state.releaseUrl?.takeIf { it.isNotBlank() }
+                                ?: lastAvailableInfo?.releaseUrl,
+                        )
+                    }
+                    is UpdateDownloadState.Cancelled -> {
+                        pendingPermissionApk = null
+                        pendingExpectedSha256 = null
+                        activeExpectedSha256 = null
+                        _updateUiState.value = UpdateUiState.Idle
+                    }
+                }
+            }
+        }
     }
 
     // --- Güncelleme Yönetimi (GitHub Releases) ---
 
+    fun onUpdateRowClick() {
+        if (tryResumePendingInstall()) return
+        checkForUpdates(manual = true)
+    }
+
     fun checkForUpdates(manual: Boolean = true) {
-        if (_updateUiState.value is UpdateUiState.Checking) return
+        if (_updateUiState.value is UpdateUiState.Checking ||
+            _updateUiState.value is UpdateUiState.Downloading
+        ) {
+            return
+        }
         _updateUiState.value = UpdateUiState.Checking
 
         viewModelScope.launch {
@@ -272,13 +424,16 @@ class SettingsViewModel @Inject constructor(
             result.fold(
                 onSuccess = { info ->
                     if (info == null) {
+                        lastAvailableInfo = null
                         _updateUiState.value = UpdateUiState.UpToDate(
                             version = com.ysiken.music.BuildConfig.VERSION_NAME,
                             checkedAtMillis = System.currentTimeMillis(),
                         )
                     } else if (info.isNewer) {
+                        lastAvailableInfo = info
                         _updateUiState.value = UpdateUiState.Available(info)
                     } else {
+                        lastAvailableInfo = null
                         _updateUiState.value = UpdateUiState.UpToDate(
                             version = info.currentVersion,
                             checkedAtMillis = System.currentTimeMillis(),
@@ -286,10 +441,12 @@ class SettingsViewModel @Inject constructor(
                     }
                 },
                 onFailure = { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error // WP-09 S1: iptal hata durumuna düşmez
                     _updateUiState.value = UpdateUiState.Error(
-                        error.localizedMessage ?: "Güncelleme kontrolü başarısız oldu"
+                        message = error.localizedMessage ?: "Güncelleme kontrolü başarısız oldu",
+                        releaseUrl = lastAvailableInfo?.releaseUrl,
                     )
-                }
+                },
             )
         }
     }
@@ -302,6 +459,11 @@ class SettingsViewModel @Inject constructor(
 
     fun ignoreUpdate(tag: String) {
         settingsRepository.setIgnoredUpdateTag(tag)
+        lastAvailableInfo = null
+        pendingPermissionApk = null
+        pendingExpectedSha256 = null
+        activeExpectedSha256 = null
+        updateRepository.resetDownloadState()
         _updateUiState.value = UpdateUiState.Idle
     }
 
@@ -309,11 +471,173 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setAutoCheckUpdates(enabled)
     }
 
-    fun startDownload(downloadUrl: String, fileName: String): Long {
-        val digest = (_updateUiState.value as? UpdateUiState.Available)?.updateInfo?.assetDigest
-        return updateRepository.startDownload(downloadUrl, fileName, digest)
+    fun startDownload(
+        downloadUrl: String,
+        fileName: String,
+        expectedSha256: String? = null,
+        releaseUrl: String? = null,
+    ): Boolean {
+        val availableInfo = (_updateUiState.value as? UpdateUiState.Available)?.updateInfo ?: lastAvailableInfo
+        val resolvedSha256 = expectedSha256 ?: availableInfo?.assetDigest
+        val resolvedReleaseUrl = releaseUrl ?: availableInfo?.releaseUrl
+
+        val pendingApk = pendingPermissionApk
+        if (pendingApk != null && pendingApk.isFile && updateRepository.canInstallPackages()) {
+            val pendingSha256 = pendingExpectedSha256 ?: resolvedSha256
+            launchPendingInstall(pendingApk, pendingSha256, resolvedReleaseUrl)
+            return true
+        }
+
+        if (!updateRepository.ensureInstallPermission()) {
+            return false
+        }
+
+        pendingPermissionApk = null
+        pendingExpectedSha256 = null
+        activeExpectedSha256 = resolvedSha256
+        UpdateDownloadService.start(
+            context = appContext,
+            downloadUrl = downloadUrl,
+            fileName = fileName,
+            expectedSha256 = resolvedSha256,
+            releaseUrl = resolvedReleaseUrl,
+        )
+        return true
+    }
+
+    private fun tryResumePendingInstall(): Boolean {
+        val pendingApk = pendingPermissionApk ?: return false
+        if (!pendingApk.isFile) {
+            pendingPermissionApk = null
+            pendingExpectedSha256 = null
+            return false
+        }
+        if (!updateRepository.canInstallPackages()) {
+            updateRepository.ensureInstallPermission()
+            return true
+        }
+        val sha256 = pendingExpectedSha256 ?: lastAvailableInfo?.assetDigest
+        launchPendingInstall(pendingApk, sha256, lastAvailableInfo?.releaseUrl)
+        return true
+    }
+
+    private fun launchPendingInstall(
+        apkFile: File,
+        expectedSha256: String?,
+        releaseUrl: String?,
+    ) {
+        pendingPermissionApk = null
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                updateRepository.installApk(apkFile, expectedSha256)
+            }
+            when (result) {
+                is InstallResult.Launched -> {
+                    pendingExpectedSha256 = null
+                    activeExpectedSha256 = null
+                    updateRepository.updateDownloadState(UpdateDownloadState.ReadyToInstall(apkFile))
+                }
+                is InstallResult.PermissionRequired -> {
+                    pendingPermissionApk = result.apkFile
+                    pendingExpectedSha256 = expectedSha256
+                    updateRepository.updateDownloadState(
+                        UpdateDownloadState.PermissionRequired(
+                            apkFile = result.apkFile,
+                            releaseUrl = releaseUrl.orEmpty(),
+                        ),
+                    )
+                }
+                is InstallResult.VerificationFailed -> {
+                    pendingExpectedSha256 = null
+                    activeExpectedSha256 = null
+                    updateRepository.updateDownloadState(
+                        UpdateDownloadState.Failed(result.reason, releaseUrl),
+                    )
+                }
+                is InstallResult.LaunchFailed -> {
+                    pendingExpectedSha256 = null
+                    activeExpectedSha256 = null
+                    updateRepository.updateDownloadState(
+                        UpdateDownloadState.Failed(result.reason, releaseUrl),
+                    )
+                }
+            }
+        }
     }
 }
+
+/**
+ * WP-06 — Shazam rıza anahtarı geçiş kararı: açma isteği ÖNCE açık rıza
+ * diyaloğunu ister (edim yalnız "Kabul et" ile yazılır); kapatma doğrudan
+ * uygulanır. Diyalog vazgeç ile kapanırsa tercih hiç yazılmaz, anahtar
+ * kapalı kalır.
+ */
+internal enum class ShazamConsentToggle {
+    ShowConsentDialog,
+    ApplyDisabled,
+}
+
+internal fun shazamConsentToggle(enabled: Boolean): ShazamConsentToggle =
+    if (enabled) ShazamConsentToggle.ShowConsentDialog else ShazamConsentToggle.ApplyDisabled
+
+/**
+ * Veri yedeği sonuç eşlemesi — SAF karar mantığı (Android sınıfı
+ * gerektirmez; birim testi doğrudan bu fonksiyonları sınar). Ekran, dönen
+ * [BackupMessage.kind] değerine göre strings.xml metnini seçer; yeniden
+ * başlatma yalnız geri yükleme başarısında ve veri katmanı bunu isterse
+ * ([RestoreOutcome.Success.requiresRestart]) tetiklenir. Reddedilen yedek
+ * ve her türlü hata yeniden başlatmadan yalnızca mesaj üretir.
+ */
+internal enum class BackupMessageKind {
+    ExportSuccess,
+    RestoreSuccess,
+    RestoreRejected,
+    Failure,
+}
+
+internal data class BackupMessage(
+    val kind: BackupMessageKind,
+    val detail: String? = null,
+    val requiresRestart: Boolean = false,
+)
+
+internal fun exportResultDecision(result: Result<BackupInfo>): BackupMessage =
+    result.fold(
+        onSuccess = { info ->
+            BackupMessage(BackupMessageKind.ExportSuccess, detail = info.fileName)
+        },
+        onFailure = { error -> backupFailureDecision(error) },
+    )
+
+internal fun restoreResultDecision(result: Result<RestoreOutcome>): BackupMessage =
+    result.fold(
+        onSuccess = { outcome ->
+            when (outcome) {
+                is RestoreOutcome.Success -> BackupMessage(
+                    kind = BackupMessageKind.RestoreSuccess,
+                    requiresRestart = outcome.requiresRestart,
+                )
+                is RestoreOutcome.Rejected -> BackupMessage(
+                    kind = BackupMessageKind.RestoreRejected,
+                    detail = outcome.reason,
+                )
+            }
+        },
+        onFailure = { error -> backupFailureDecision(error) },
+    )
+
+internal fun backupFailureDecision(error: Throwable): BackupMessage =
+    BackupMessage(
+        kind = BackupMessageKind.Failure,
+        detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: error.javaClass.simpleName,
+    )
+
+/** Dışa aktarma için önerilen dosya adı: `ysiken-backup-<yyyyMMdd-HHmm>.zip`. */
+internal fun suggestedBackupFileName(now: java.util.Date = java.util.Date()): String =
+    "ysiken-backup-${
+        java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(now)
+    }.zip"
 
 /** Ayarlar ekranındaki YouTube Music eşitleme durumu. */
 sealed interface SyncUiState {

@@ -1,15 +1,21 @@
 package com.ysiken.music.data.repository
 
 import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class FeedbackRepositoryTest {
@@ -86,12 +92,29 @@ class FeedbackRepositoryTest {
 
     // --- reviewer_1 Minor 5: erken baslangic penceresi sozlesme testleri ---
 
-    private fun awaitDeadline(deadlineAt: Long, condition: () -> Boolean): Boolean {
-        while (System.currentTimeMillis() < deadlineAt) {
-            if (condition()) return true
-            Thread.sleep(20L)
+    // Deterministik beklemeler: süre aşımında sessiz geçiş yok; withTimeout/fail
+    // testi kırmızıya çevirir. 10 sn deadline semantiği korunur.
+
+    private fun awaitBlacklistedSong(repository: FeedbackRepository, songId: String) {
+        runBlocking {
+            withTimeout(10_000) {
+                repository.blacklistedSongIdsFlow.first { songId in it }
+            }
         }
-        return condition()
+    }
+
+    private fun awaitBlacklistedArtist(repository: FeedbackRepository, artist: String) {
+        runBlocking {
+            withTimeout(10_000) {
+                repository.blacklistedArtistsFlow.first { artist in it }
+            }
+        }
+    }
+
+    private fun awaitLatch(latch: CountDownLatch, description: String, actual: () -> Any?) {
+        if (!latch.await(10, TimeUnit.SECONDS)) {
+            fail("$description after 10s; actual=${actual()}")
+        }
     }
 
     @Test
@@ -102,20 +125,33 @@ class FeedbackRepositoryTest {
             .putStringSet("blacklisted_video_ids", setOf("staleSong", "keptSong"))
             .commit()
 
-        val gate = AtomicBoolean(false)
+        val gate = CountDownLatch(1)
+        val providerEntered = CountDownLatch(1)
+        val persisted = CountDownLatch(1)
+        val expectedSongIds = setOf("keptSong", "freshSong")
+        // Disk kalıcılığı için sinyal: yazma thread'inde senkron çağrılan Tracking
+        // wrapper'ı (aşağıda); paused Robolectric main-looper'ına postalanan listener
+        // bildirimine bağımlılık yok.
+        val trackingPrefs = TrackingSharedPreferences(prefs) {
+            if (prefs.getStringSet("blacklisted_video_ids", null).orEmpty().toSet() == expectedSongIds) {
+                persisted.countDown()
+            }
+        }
         val asyncRepository = FeedbackRepository(
             prefs = prefs,
             syncPersistence = false,
             asyncPrefsProvider = {
-                while (!gate.get()) {
-                    Thread.sleep(10L)
-                }
-                prefs
+                providerEntered.countDown()
+                gate.await()
+                trackingPrefs
             },
         )
 
         try {
             // Erken pencere: init'in yukleme coroutine'i provider icinde kapıyı bekliyor.
+            awaitLatch(providerEntered, "async prefs provider was not entered") {
+                asyncRepository.blacklistedSongIdsFlow.value
+            }
             assertFalse(asyncRepository.isSongBlacklisted("staleSong"))
             asyncRepository.unblacklistSong("staleSong")
             assertFalse(asyncRepository.blacklistedSongIdsFlow.value.contains("staleSong"))
@@ -125,12 +161,8 @@ class FeedbackRepositoryTest {
             assertTrue(asyncRepository.blacklistedSongIdsFlow.value.contains("freshSong"))
 
             // Yuklemeyi serbest bırak; keptSong'in görünmesi yüklemenin bittiğini kanıtlar.
-            gate.set(true)
-            assertTrue(
-                awaitDeadline(System.currentTimeMillis() + 10_000L) {
-                    asyncRepository.blacklistedSongIdsFlow.value.contains("keptSong")
-                },
-            )
+            gate.countDown()
+            awaitBlacklistedSong(asyncRepository, "keptSong")
             // Diskteki eski kayıt (staleSong) pending-removal semantiğiyle geri GELMEDİ.
             assertTrue(asyncRepository.isSongBlacklisted("keptSong"))
             assertFalse(asyncRepository.isSongBlacklisted("staleSong"))
@@ -138,19 +170,16 @@ class FeedbackRepositoryTest {
             assertTrue(asyncRepository.isSongBlacklisted("freshSong"))
 
             // Yükleme sonrası persist kuyruğu diski yeni snapshot'a eşitlemeli.
-            assertTrue(
-                awaitDeadline(System.currentTimeMillis() + 10_000L) {
-                    setOf("keptSong", "freshSong") ==
-                        prefs.getStringSet("blacklisted_video_ids", null).orEmpty().toSet()
-                },
-            )
+            awaitLatch(persisted, "blacklisted_video_ids did not converge on disk") {
+                prefs.getStringSet("blacklisted_video_ids", null).orEmpty().toSet()
+            }
             assertEquals(
                 setOf("keptSong", "freshSong"),
                 prefs.getStringSet("blacklisted_video_ids", null).orEmpty().toSet(),
             )
         } finally {
             // Erken bir assert patlamasında bile takılı kalan yükleme coroutine'ini serbest bırak.
-            gate.set(true)
+            gate.countDown()
         }
     }
 
@@ -162,19 +191,29 @@ class FeedbackRepositoryTest {
             .putStringSet("blacklisted_artists", setOf("StaleArtist", "KeptArtist"))
             .commit()
 
-        val gate = AtomicBoolean(false)
+        val gate = CountDownLatch(1)
+        val providerEntered = CountDownLatch(1)
+        val persisted = CountDownLatch(1)
+        val expectedArtists = setOf("KeptArtist", "FreshArtist")
+        val trackingPrefs = TrackingSharedPreferences(prefs) {
+            if (prefs.getStringSet("blacklisted_artists", null).orEmpty().toSet() == expectedArtists) {
+                persisted.countDown()
+            }
+        }
         val asyncRepository = FeedbackRepository(
             prefs = prefs,
             syncPersistence = false,
             asyncPrefsProvider = {
-                while (!gate.get()) {
-                    Thread.sleep(10L)
-                }
-                prefs
+                providerEntered.countDown()
+                gate.await()
+                trackingPrefs
             },
         )
 
         try {
+            awaitLatch(providerEntered, "async prefs provider was not entered") {
+                asyncRepository.blacklistedArtistsFlow.value
+            }
             assertFalse(asyncRepository.isArtistBlacklisted("StaleArtist"))
             asyncRepository.unblacklistArtist("StaleArtist")
             assertFalse(asyncRepository.blacklistedArtistsFlow.value.contains("StaleArtist"))
@@ -182,29 +221,22 @@ class FeedbackRepositoryTest {
             asyncRepository.blacklistArtist("FreshArtist")
             assertTrue(asyncRepository.blacklistedArtistsFlow.value.contains("FreshArtist"))
 
-            gate.set(true)
-            assertTrue(
-                awaitDeadline(System.currentTimeMillis() + 10_000L) {
-                    asyncRepository.blacklistedArtistsFlow.value.contains("KeptArtist")
-                },
-            )
+            gate.countDown()
+            awaitBlacklistedArtist(asyncRepository, "KeptArtist")
             assertTrue(asyncRepository.isArtistBlacklisted("KeptArtist"))
             assertFalse(asyncRepository.isArtistBlacklisted("StaleArtist"))
             assertFalse(asyncRepository.blacklistedArtistsFlow.value.contains("StaleArtist"))
             assertTrue(asyncRepository.isArtistBlacklisted("FreshArtist"))
 
-            assertTrue(
-                awaitDeadline(System.currentTimeMillis() + 10_000L) {
-                    setOf("KeptArtist", "FreshArtist") ==
-                        prefs.getStringSet("blacklisted_artists", null).orEmpty().toSet()
-                },
-            )
+            awaitLatch(persisted, "blacklisted_artists did not converge on disk") {
+                prefs.getStringSet("blacklisted_artists", null).orEmpty().toSet()
+            }
             assertEquals(
                 setOf("KeptArtist", "FreshArtist"),
                 prefs.getStringSet("blacklisted_artists", null).orEmpty().toSet(),
             )
         } finally {
-            gate.set(true)
+            gate.countDown()
         }
     }
 
@@ -214,5 +246,33 @@ class FeedbackRepositoryTest {
         assertEquals(setOf("v777"), repository.blacklistedSongIdsFlow.value)
         repository.blacklistArtist("Tarkan")
         assertEquals(setOf("Tarkan"), repository.blacklistedArtistsFlow.value)
+    }
+}
+
+/**
+ * Her apply()/commit() sonrası [onWrite]'ı yazma thread'inde senkron çağıran
+ * delegasyon wrapper'ı. Disk kalıcılığının tamamlanışını poll etmeden latch ile
+ * beklemek için kullanılır; listener bildirimlerinin Robolectric paused
+ * main-looper'ına postalanması riskine bağımlı değildir.
+ */
+private class TrackingSharedPreferences(
+    private val delegate: SharedPreferences,
+    private val onWrite: () -> Unit,
+) : SharedPreferences by delegate {
+
+    override fun edit(): SharedPreferences.Editor {
+        val delegateEditor = delegate.edit()
+        return object : SharedPreferences.Editor by delegateEditor {
+            override fun commit(): Boolean {
+                val result = delegateEditor.commit()
+                onWrite()
+                return result
+            }
+
+            override fun apply() {
+                delegateEditor.apply()
+                onWrite()
+            }
+        }
     }
 }

@@ -155,6 +155,7 @@ class JamInternetLink(
                     override fun connectComplete(reconnect: Boolean, serverURI: String?) {
                         Log.i("JamLink", "MQTT connectComplete uri=$serverURI (reconnect=$reconnect, isHost=$isHost)")
                         runCatching { subscribeTopics(mqtt) }
+                            .onFailure { Log.e("JamLink", "Failed to re-subscribe topics on reconnect", it) }
                         runCatching { onConnected?.invoke(reconnect) }
                     }
 
@@ -185,6 +186,8 @@ class JamInternetLink(
                 break
             } catch (t: Throwable) {
                 runCatching { mqtt?.close() }
+                // WP-09 (sınıf 1): iptal broker hatası sayılmaz (temizlik üstte yapıldı).
+                if (t is CancellationException) throw t
                 Log.w("JamLink", "Broker $uri failed: ${t.message}")
                 lastError = t
                 if (!lifecycle.isCurrent(myGen)) break
@@ -206,21 +209,21 @@ class JamInternetLink(
         }
     }
 
+    // WP-09 (sınıf 2): abonelik hatası yutulmaz — ilk bağlantıda broker hata
+    // yoluna (sonraki broker / bağlanılamadı) düşer, reconnect callback'inde
+    // çağıranın runCatching'i loglar. Aksi halde istemci bağlı görünüp hiç
+    // paket almayan sahte-başarı durumunda kalıyordu.
     private fun subscribeTopics(mqtt: MqttClient) {
-        runCatching {
-            if (isHost) {
-                // Host: misafirlerden gelen komutları dinler (QoS 1)
-                mqtt.subscribe(cmdTopic, 1)
-                Log.i("JamLink", "Host subscribed to $cmdTopic (QoS 1)")
-            } else {
-                // Misafir: host'un state paketini dinler (QoS 1 — devir/state kaybı
-                // olmasın) ve cmd yanıtlarını dinler (QoS 1)
-                mqtt.subscribe(stateTopic, 1)
-                mqtt.subscribe(cmdTopic, 1)
-                Log.i("JamLink", "Guest subscribed to $stateTopic (QoS 1) and $cmdTopic (QoS 1)")
-            }
-        }.onFailure {
-            Log.e("JamLink", "Failed to subscribe to topics", it)
+        if (isHost) {
+            // Host: misafirlerden gelen komutları dinler (QoS 1)
+            mqtt.subscribe(cmdTopic, 1)
+            Log.i("JamLink", "Host subscribed to $cmdTopic (QoS 1)")
+        } else {
+            // Misafir: host'un state paketini dinler (QoS 1 — devir/state kaybı
+            // olmasın) ve cmd yanıtlarını dinler (QoS 1)
+            mqtt.subscribe(stateTopic, 1)
+            mqtt.subscribe(cmdTopic, 1)
+            Log.i("JamLink", "Guest subscribed to $stateTopic (QoS 1) and $cmdTopic (QoS 1)")
         }
     }
 

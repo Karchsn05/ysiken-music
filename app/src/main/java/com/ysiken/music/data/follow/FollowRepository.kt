@@ -31,7 +31,7 @@ class FollowRepository @Inject constructor(
 
     suspend fun follow(artistId: String, name: String, thumbnail: String?) {
         if (artistId.isBlank()) return
-        runCatching {
+        runCatchingCancellable {
             dao.follow(
                 FollowedArtistEntity(
                     artistId = artistId,
@@ -44,13 +44,13 @@ class FollowRepository @Inject constructor(
     }
 
     suspend fun unfollow(artistId: String) {
-        runCatching { dao.unfollow(artistId) }
+        runCatchingCancellable { dao.unfollow(artistId) }
     }
 
     fun isFollowed(artistId: String): Flow<Boolean> = dao.isFollowed(artistId)
 
     suspend fun followedOnce(limit: Int = 8): List<FollowedArtistEntity> =
-        runCatching { dao.followedOnce(limit) }.getOrDefault(emptyList())
+        runCatchingCancellable { dao.followedOnce(limit) }.getOrDefault(emptyList())
 
     // ——— Görev F2: aynı-isim kontrolü / birleştirme desteği ———
 
@@ -71,7 +71,7 @@ class FollowRepository @Inject constructor(
     ): List<FollowedArtistEntity> {
         val wanted = name.trim()
         if (wanted.isEmpty()) return emptyList()
-        return runCatching { followedAll.first() }.getOrDefault(emptyList())
+        return runCatchingCancellable { followedAll.first() }.getOrDefault(emptyList())
             .let { filterSameName(it, wanted, excludeId) }
     }
 }
@@ -90,5 +90,17 @@ internal fun filterSameName(
     return records.filter { entity ->
         entity.artistId != excludeId &&
             entity.name.trim().equals(target, ignoreCase = true)
+    }
+}
+
+// WP-09 (sınıf 1): suspend DAO/flow çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla yutulur/default döner.
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 }

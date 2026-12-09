@@ -2,11 +2,14 @@ package com.ysiken.music.data.lyrics
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import com.ysiken.music.core.common.LyricsSyncController
 import com.ysiken.music.core.database.LyricsDao
 import com.ysiken.music.core.database.LyricsEntity
 import com.ysiken.music.core.network.InnertubeClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -31,22 +34,8 @@ data class SyncedLyrics(
     val plainLyrics: String?,
 ) {
     /** positionMs'e göre aktif satırın indeksi (ikili arama; bulunamazsa -1). */
-    fun activeLineIndex(positionMs: Long): Int {
-        if (lines.isEmpty()) return -1
-        var lo = 0
-        var hi = lines.lastIndex
-        var ans = -1
-        while (lo <= hi) {
-            val mid = (lo + hi) / 2
-            if (lines[mid].timeMs <= positionMs) {
-                ans = mid
-                lo = mid + 1
-            } else {
-                hi = mid - 1
-            }
-        }
-        return ans
-    }
+    fun activeLineIndex(positionMs: Long): Int =
+        LyricsSyncController.lineIndexAt(lines.map { it.timeMs }, positionMs)
 }
 
 sealed interface LyricsLookupResult {
@@ -286,7 +275,7 @@ class LyricsRepository @Inject constructor(
         val id = videoId.trim()
         if (id.isEmpty()) return@withContext null
 
-        val entity = runCatching { lyricsDao?.byVideoId(id) }.getOrNull()
+        val entity = runCatchingCancellable { lyricsDao?.byVideoId(id) }.getOrNull()
         if (entity != null) {
             val syncedText = entity.syncedLrc.orEmpty()
             val lines = if (syncedText.isNotBlank()) LrcParser.parse(syncedText) else emptyList()
@@ -305,7 +294,7 @@ class LyricsRepository @Inject constructor(
                 val lines = LrcParser.parse(rawLrc)
                 if (lines.isNotEmpty()) {
                     val plain = lines.joinToString("\n") { it.text }.ifBlank { null }
-                    runCatching {
+                    runCatchingCancellable {
                         lyricsDao?.upsert(
                             LyricsEntity(
                                 videoId = id,
@@ -331,7 +320,7 @@ class LyricsRepository @Inject constructor(
         val formattedLrc = LrcParser.format(lyrics.lines)
         val plain = lyrics.plainLyrics ?: lyrics.lines.joinToString("\n") { it.text }.ifBlank { null }
 
-        runCatching {
+        runCatchingCancellable {
             lyricsDao?.upsert(
                 LyricsEntity(
                     videoId = id,
@@ -393,6 +382,9 @@ class LyricsRepository @Inject constructor(
         var firstErrorMessage: String? = null
 
         for (url in candidateQueries) {
+            // WP-09 (sınıf 1): sorgu gövdesi blocking execute() olduğundan
+            // kooperatif iptal kontrolü sorgular arasında yapılır.
+            currentCoroutineContext().ensureActive()
             when (val outcome = queryLrcLibOutcome(url, durationSec)) {
                 is SingleQueryOutcome.Hit -> {
                     if (outcome.lyrics.lines.isNotEmpty()) {
@@ -544,4 +536,16 @@ class LyricsRepository @Inject constructor(
                 }
             }.getOrDefault(emptyList())
         }
+}
+
+// WP-09 (sınıf 1): suspend DAO çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla yutulur (cache okuma fallback'i korunur).
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 }

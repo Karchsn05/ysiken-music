@@ -31,7 +31,6 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -40,14 +39,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.ysiken.music.R
+import com.ysiken.music.core.common.LyricsSyncController
 import com.ysiken.music.core.player.PlaybackService
 import com.ysiken.music.core.util.DevicePerformanceManager
 import com.ysiken.music.data.lyrics.LyricsRepository
 import com.ysiken.music.data.lyrics.SyncedLyrics
 import com.ysiken.music.data.settings.SettingsRepository
-import com.ysiken.music.ui.theme.AppThemeMode
-import com.ysiken.music.ui.theme.AppThemeMode.Companion.fromId
+import com.ysiken.music.domain.model.ThemeModeId
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -140,7 +140,7 @@ class LyricsOverlayService : Service() {
 
     /** Son bilinen tema modu (overlay kurulmadan da tutulur). */
     @Volatile
-    private var currentThemeMode: AppThemeMode = AppThemeMode.RED
+    private var currentThemeMode: ThemeModeId = ThemeModeId.RED
 
     // Söz durumu
     private var currentLyrics: SyncedLyrics? = null
@@ -203,7 +203,7 @@ class LyricsOverlayService : Service() {
         // değişince aktif satırın rengi ANINDA değişir.
         serviceScope.launch {
             settingsRepository.settings.collect { s ->
-                val mode = fromId(s.themeMode)
+                val mode = ThemeModeId.fromId(s.themeMode)
                 currentThemeMode = mode
                 mainHandler.post { applyThemeAccent(mode) }
             }
@@ -491,6 +491,8 @@ class LyricsOverlayService : Service() {
                     onMediaStateChanged()
                     syncPositionPolling()
                     return@launch
+                } catch (c: CancellationException) {
+                    throw c // WP-09 S1: iptal bağlantı denemesi sayılmaz
                 } catch (t: Throwable) {
                     attempt++
                     if (attempt >= CONTROLLER_CONNECT_RETRIES) {
@@ -783,8 +785,14 @@ class LyricsOverlayService : Service() {
 
     private fun updateLyricsLines(positionMs: Long) {
         val lyrics = currentLyrics ?: return
-        val effectivePosition = positionMs + LYRICS_SYNC_OFFSET_MS
-        val idx = lyrics.activeLineIndex(effectivePosition)
+        val effectivePosition = LyricsSyncController.effectivePosition(
+            positionMs,
+            LYRICS_SYNC_OFFSET_MS,
+        )
+        val idx = LyricsSyncController.lineIndexAt(
+            lyrics.lines.map { it.timeMs },
+            effectivePosition,
+        )
         if (idx == shownLineIndex) return
         shownLineIndex = idx
         val lines = lyrics.lines
@@ -816,8 +824,8 @@ class LyricsOverlayService : Service() {
     private fun defaultStateText(): String = getString(R.string.overlay_lyr_not_playing)
 
     /** Tema aksanı → aktif satır rengi (PASTEL #FF7EB6 / RETRO #FF007F). */
-    private fun applyThemeAccent(mode: AppThemeMode) {
-        accentColor = mode.swatchPrimary.toArgb()
+    private fun applyThemeAccent(mode: ThemeModeId) {
+        accentColor = mode.accentArgb.toInt()
         lineActive?.setTextColor(accentColor)
     }
 
@@ -885,7 +893,7 @@ class LyricsOverlayService : Service() {
         const val ACTION_STOP = "com.ysiken.music.action.LYRICS_OVERLAY_STOP"
 
         /** Ses gecikmesini ve vokal başlangıç gecikmesini telafi eden lookahead ofseti (+250ms). */
-        const val LYRICS_SYNC_OFFSET_MS = 250L
+        const val LYRICS_SYNC_OFFSET_MS = LyricsSyncController.DEFAULT_OFFSET_MS
 
         /** Pozisyon poll aralığı (az yemek için 500 ms yeterli). */
         private const val POSITION_POLL_MS = 500L

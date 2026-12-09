@@ -10,6 +10,7 @@ import com.ysiken.music.domain.model.Song
 import com.ysiken.music.domain.repository.DownloadRepository
 import com.ysiken.music.domain.repository.LibraryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -260,7 +261,8 @@ class PlayerViewModel @Inject constructor(
             // (fallback false — eski `?: true` davranışının tersi).
             val autoDownload = runCatching {
                 libraryRepository.playlists().first().firstOrNull { it.id == playlistId }?.autoDownload
-            }.getOrNull() ?: false
+            }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal false fallback'ine düşmez
+                .getOrNull() ?: false
             if (autoDownload && song.videoId !in downloadedIds.value) {
                 downloadRepository.enqueue(DownloadRequest(song))
             }
@@ -286,7 +288,8 @@ class PlayerViewModel @Inject constructor(
             // indirmeye devam eder; okunamazsa İNDİRMEZ (fallback false).
             val autoDownload = runCatching {
                 libraryRepository.playlists().first().firstOrNull { it.id == id }?.autoDownload
-            }.getOrNull() ?: false
+            }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal false fallback'ine düşmez
+                .getOrNull() ?: false
             if (autoDownload && song.videoId !in downloadedIds.value) {
                 downloadRepository.enqueue(DownloadRequest(song))
             }
@@ -325,6 +328,8 @@ class PlayerViewModel @Inject constructor(
                 playerConnection.addAllToQueue(toAdd)
                 val added = toAdd.size
                 android.util.Log.i("QueueExtend", "Listeyi Uzat tamam: +$added şarkı (yeni boyut=${queue.value.size})")
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal hata loguna düşmez (finally yine kilidi bırakır)
             } catch (e: Exception) {
                 android.util.Log.e("QueueExtend", "Listeyi Uzat hata: ${e.message}", e)
             } finally {
@@ -369,6 +374,8 @@ class PlayerViewModel @Inject constructor(
                 if (_radioMode.value == mode && toAdd.isNotEmpty()) {
                     playerConnection.replaceUpcomingWithRadio(toAdd)
                 }
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal hata loguna düşmez (finally yine kilidi bırakır)
             } catch (e: Exception) {
                 android.util.Log.e("RadioMode", "Radyo modu güncelleme hatası: ${e.message}", e)
             } finally {
@@ -404,7 +411,9 @@ class PlayerViewModel @Inject constructor(
         val candidates = mutableListOf<Song>()
 
         // 1. İlk parti: ana tohumdan radyo
-        val firstBatch = runCatching { musicRepository.radio(seed) }.getOrDefault(emptyList())
+        val firstBatch = runCatching { musicRepository.radio(seed) }
+            .onFailure { if (it is CancellationException) throw it } // WP-09 S1: radyo çekmede iptal yutulmaz
+            .getOrDefault(emptyList())
         for (song in firstBatch) {
             if (song.videoId !in existing && !feedbackRepository.isBlacklisted(song.videoId, song.artist) && !feedbackRepository.isHighSkipRatio(song.videoId, song.artist)) {
                 candidates.add(song)
@@ -421,7 +430,9 @@ class PlayerViewModel @Inject constructor(
 
             for (fbSeed in fallbackSeeds) {
                 if (candidates.size >= 10) break
-                val nextBatch = runCatching { musicRepository.radio(fbSeed) }.getOrDefault(emptyList())
+                val nextBatch = runCatching { musicRepository.radio(fbSeed) }
+                    .onFailure { if (it is CancellationException) throw it } // WP-09 S1: radyo çekmede iptal yutulmaz
+                    .getOrDefault(emptyList())
                 for (song in nextBatch) {
                     if (song.videoId !in existing && !feedbackRepository.isBlacklisted(song.videoId, song.artist) && !feedbackRepository.isHighSkipRatio(song.videoId, song.artist)) {
                         candidates.add(song)
@@ -462,6 +473,8 @@ class PlayerViewModel @Inject constructor(
                 }
                 playerConnection.playRadioFrom(entry.videoId, toAdd, entry.occurrence)
                 android.util.Log.i("QueueExtend", "Radyoyu Başlat tamam: +${toAdd.size} şarkı (arkası kesildi)")
+            } catch (c: CancellationException) {
+                throw c // WP-09 S1: iptal hata loguna düşmez (finally yine kilidi bırakır)
             } catch (e: Exception) {
                 android.util.Log.e("QueueExtend", "Radyoyu Başlat hata: ${e.message}", e)
             } finally {

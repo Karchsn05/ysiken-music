@@ -117,7 +117,7 @@ class DownloadEngine @Inject constructor(
     }
 
     private suspend fun resumePendingQueueTasks() {
-        val candidates = runCatching {
+        val candidates = runCatchingCancellable {
             downloadQueueDao.byStatuses(listOf("PENDING_NETWORK", "FAILED", "QUEUED", "RUNNING"))
         }.getOrDefault(emptyList())
         if (candidates.isEmpty()) return
@@ -132,9 +132,9 @@ class DownloadEngine @Inject constructor(
                     _tasks.value.any { it.videoId == entity.videoId && it.status in ACTIVE_STATUSES }
             }
             if (isAlreadyActive) continue
-            val registered = runCatching { libraryRepository.songById(entity.videoId) }.getOrNull()
+            val registered = runCatchingCancellable { libraryRepository.songById(entity.videoId) }.getOrNull()
             if (registered?.downloaded == true) {
-                runCatching { downloadQueueDao.delete(entity.videoId) }
+                runCatchingCancellable { downloadQueueDao.delete(entity.videoId) }
                 continue
             }
             enqueuePreferringCache(entity.toSong())
@@ -237,7 +237,7 @@ class DownloadEngine @Inject constructor(
     }
 
     private suspend fun upsertQueueEntry(song: Song, status: String, origin: String) {
-        runCatching {
+        runCatchingCancellable {
             val existing = downloadQueueDao.byVideoId(song.videoId)
             val now = System.currentTimeMillis()
             downloadQueueDao.upsert(
@@ -258,7 +258,9 @@ class DownloadEngine @Inject constructor(
                     updatedAt = now,
                 )
             )
-        }
+        // WP-09 (sınıf 2): kuyruk kalıcılığı hatası sessiz kalmaz (loglanır);
+        // görev akışı eski davranışla sürer, CE helper'da yeniden fırlatılır.
+        }.onFailure { android.util.Log.w(TAG, "Kuyruk kaydı yazılamadı: ${song.videoId}", it) }
     }
 
     private fun com.ysiken.music.core.database.DownloadQueueEntity.toSong(): Song = Song(
@@ -357,9 +359,9 @@ class DownloadEngine @Inject constructor(
     fun enqueueFromCache(song: Song) {
         scope.launch {
             operationLocks.withLock(song.videoId) taskLock@ {
-                val registered = runCatching { libraryRepository.songById(song.videoId) }.getOrNull()
+                val registered = runCatchingCancellable { libraryRepository.songById(song.videoId) }.getOrNull()
                 if (registered?.downloaded == true) {
-                    runCatching { downloadQueueDao.delete(song.videoId) }
+                    runCatchingCancellable { downloadQueueDao.delete(song.videoId) }
                     return@taskLock
                 }
                 upsertQueueEntry(song, status = "QUEUED", origin = DownloadOrigin.CACHE.name)
@@ -464,7 +466,7 @@ class DownloadEngine @Inject constructor(
             val origin = taskOrigins.remove(videoId) ?: DownloadOrigin.NETWORK
             val thumbnail = taskThumbnails.remove(videoId).orEmpty()
             deletePartFilesFor(videoId)
-            runCatching { downloadQueueDao.delete(videoId) }
+            runCatchingCancellable { downloadQueueDao.delete(videoId) }
             PendingDownload(task.videoId, task.title, task.artist, origin, thumbnail)
         }
 
@@ -533,25 +535,6 @@ class DownloadEngine @Inject constructor(
         }
     }
 
-    private fun moveFileAtomically(source: File, target: File) {
-        val srcPath = source.toPath()
-        val dstPath = target.toPath()
-        try {
-            java.nio.file.Files.move(
-                srcPath,
-                dstPath,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
-            java.nio.file.Files.move(
-                srcPath,
-                dstPath,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
-        }
-    }
-
     private suspend fun downloadHiFiTrack(
         taskId: String,
         track: com.ysiken.music.domain.model.HiFiTrack,
@@ -583,7 +566,7 @@ class DownloadEngine @Inject constructor(
                 runCatching { thumbFile.writeBytes(embeddedArtwork) }
                 runCatching { coverFile.writeBytes(embeddedArtwork) }
             }
-            runCatching {
+            runCatchingCancellable {
                 tagger.tag(
                     file = target,
                     artist = artist,
@@ -592,7 +575,9 @@ class DownloadEngine @Inject constructor(
                     thumbnailUrl = null,
                     artworkBytes = null,
                 )
-            }
+            // WP-09 (sınıf 1+2): CE helper'da fırlatılır; diğer etiket hataları
+            // dosyayı bozmadan loglanıp eski akışla kayıt yapılır.
+            }.onFailure { android.util.Log.w(TAG, "Hi-Fi etiketleme başarısız (dosya korunarak kayıt sürer): ${track.title}", it) }
 
             val localThumbPath = thumbFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
             val localCoverPath = coverFile.takeIf { it.exists() && it.length() > 0L }?.absolutePath
@@ -726,7 +711,7 @@ class DownloadEngine @Inject constructor(
     }
 
     private suspend fun markQueueFailed(videoId: String, error: String?) {
-        runCatching {
+        runCatchingCancellable {
             val existing = downloadQueueDao.byVideoId(videoId)
             val retryCount = existing?.retryCount ?: 0
             val newRetryCount = retryCount + 1
@@ -747,6 +732,7 @@ class DownloadEngine @Inject constructor(
         val downloadDir = File(context.cacheDir, "downloads").apply { mkdirs() }
         val partFiles = mutableListOf<File>()
         var finalFile: File? = null
+        var mergeStarted = false
         try {
             val downloadQuality = settingsRepository.settings.value.downloadAudioQuality
             android.util.Log.i(TAG, "Starting turbo multi-stream download: ${song.title} (${song.videoId}) [quality=$downloadQuality]")
@@ -923,25 +909,34 @@ class DownloadEngine @Inject constructor(
             }
             finalFile = resolvedTarget
 
-            // Merge segments directly to destination file with 64KB buffer
-            java.io.BufferedOutputStream(FileOutputStream(resolvedTarget), 64 * 1024).use { out ->
-                for (i in 0 until numStreams) {
-                    ensureActive() // A1 (rev9): merge disk yazımı da iptal edilebilir
-                    val seg = File(downloadDir, "${song.videoId}.part.$i")
-                    check(seg.exists() && seg.length() > 0) { "Eksik segment: $i" }
-                    seg.inputStream().use { it.copyTo(out, bufferSize = 64 * 1024) }
-                    seg.delete()
-                }
-                runCatching { cfgFile.delete() }
-            }
+            // Atomik merge: segmentler geçici dosyaya kopyalanır, boyut
+            // doğrulandıktan sonra hedefe yayınlanır; segment/cfg silme işi
+            // yalnız yayın sonrasında yapılır (hata/iptalde resume korunur).
+            mergeStarted = true
+            mergeSegmentsAtomically(
+                segments = (0 until numStreams).map { i -> File(downloadDir, "${song.videoId}.part.$i") },
+                target = resolvedTarget,
+                expectedTotalBytes = total,
+                configFile = cfgFile,
+            )
 
             android.util.Log.i(TAG, "Merged file (${resolvedTarget.length()} bytes). Tagging with HD artwork...")
             tagAndRegister(song, actualArtist, actualTitle, actualThumb, resolvedTarget)
         } catch (t: Throwable) {
-            if (shouldDeletePartFilesOnFailure(t)) {
+            // Merge başladıysa part dosyalarını burada silme: mergeSegmentsAtomically
+            // hata/iptalde segmentleri korur (resume); açık kullanıcı iptalinde
+            // cancelTask zaten deletePartFilesFor çağırır.
+            if (!mergeStarted && shouldDeletePartFilesOnFailure(t)) {
                 partFiles.forEach { runCatching { it.delete() } }
             }
-            runCatching { if (finalFile?.exists() == true) finalFile?.delete() }
+            // Merge başladıysa nihai dosyayı da silme: mergeSegmentsAtomically
+            // hata/iptalde geçici (.merge.tmp) dosyayı siler ve hedefi
+            // yayınlamaz (yayınlanmadıysa hedef zaten yoktur); yayın sonrası
+            // (örn. tagAndRegister) hata verirse yayınlanmış dosya değerlidir
+            // ve korunmalıdır — aksi halde başarıyla yayınlanan dosya silinir.
+            if (!mergeStarted) {
+                runCatching { if (finalFile?.exists() == true) finalFile?.delete() }
+            }
             if (t is kotlinx.coroutines.CancellationException) {
                 // A1 (rev9): kanıt logu — segment IO döngüsü gerçekten kesildi.
                 android.util.Log.i(TAG, "İndirme iptal edildi (ağ IO'su durduruldu): ${song.title} (${song.videoId})")
@@ -982,7 +977,9 @@ class DownloadEngine @Inject constructor(
             for (url in urls) {
                 if (url.isBlank()) continue
                 if (!url.startsWith("http://") && !url.startsWith("https://")) continue
-                runCatching { return innertubeClient.getBytes(url).takeIf { it.isNotEmpty() } }
+                // WP-09 (sınıf 1): CE yutulursa iptal edilmiş indirme kapak sonrası
+                // kayda devam ederdi; diğer ağ hatalarında sonraki URL denenir.
+                runCatchingCancellable { return innertubeClient.getBytes(url).takeIf { it.isNotEmpty() } }
             }
             return null
         }
@@ -1049,12 +1046,13 @@ class DownloadEngine @Inject constructor(
                 localCoverPath = finalSong.localCoverPath,
             )
             // C.10: İndirmede kalıcı senkronize söz kaydı (hata olursa indirmeyi bozmaz).
-            runCatching {
+            // WP-09 (sınıf 1): söz önbelleği opsiyonel kalır; CE yutulmaz.
+            runCatchingCancellable {
                 lyricsRepository.prefetchAndSave(song.videoId, actualTitle, actualArtist, song.durationSec)
             }
             // Kayıt tamam → cache kopyasını süpür (çift saklama biter; L-rapor §1.3).
             cacheManager.purge(song.videoId)
-            runCatching { downloadQueueDao.delete(song.videoId) }
+            runCatchingCancellable { downloadQueueDao.delete(song.videoId) }
             update(song.videoId) { it.copy(status = DownloadStatus.COMPLETED, progress = 100) }
             android.util.Log.i(TAG, "Download finished successfully: ${finalSong.title} (audio: ${finalFile.length()}B, thumb: ${thumbFile.length()}B, cover: ${coverFile.length()}B)")
         } catch (t: Throwable) {
@@ -1366,6 +1364,86 @@ internal class PerTaskOperationLocks {
     }
 }
 
+/**
+ * Dosyayı atomik olarak hedefe taşır (aynı dosya sisteminde önce `ATOMIC_MOVE`,
+ * desteklenmezse düz `REPLACE_EXISTING` move'a düşer).
+ */
+internal fun moveFileAtomically(source: File, target: File) {
+    val srcPath = source.toPath()
+    val dstPath = target.toPath()
+    try {
+        java.nio.file.Files.move(
+            srcPath,
+            dstPath,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+    } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+        java.nio.file.Files.move(
+            srcPath,
+            dstPath,
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        )
+    }
+}
+
+/**
+ * Segmentleri geçici dosyaya kopyalayıp boyut doğrulamasından SONRA atomik
+ * olarak hedefe yayınlar; segmentler ve yapılandırma dosyası YALNIZ yayın
+ * başarılı olduktan sonra silinir. Hata/iptalde geçici dosya silinir,
+ * segmentler ve yapılandırma dosyası korunur (byte-resume mümkün kalır).
+ *
+ * [onBeforeSegment] her segmentten önce çağrılır (test/iptal kancası).
+ */
+internal suspend fun mergeSegmentsAtomically(
+    segments: List<File>,
+    target: File,
+    expectedTotalBytes: Long,
+    configFile: File? = null,
+    bufferSize: Int = 64 * 1024,
+    onBeforeSegment: (Int) -> Unit = {},
+) {
+    require(expectedTotalBytes > 0L) { "expectedTotalBytes pozitif olmalı: $expectedTotalBytes" }
+    require(bufferSize > 0) { "bufferSize pozitif olmalı: $bufferSize" }
+    val targetFile = target.absoluteFile
+    targetFile.parentFile?.mkdirs()
+    val tmp = File(targetFile.parentFile, "${targetFile.name}.merge.tmp")
+    var published = false
+    try {
+        var written = 0L
+        java.io.BufferedOutputStream(FileOutputStream(tmp), bufferSize).use { out ->
+            segments.forEachIndexed { index, segment ->
+                onBeforeSegment(index)
+                currentCoroutineContext().ensureActive()
+                segment.inputStream().use { input ->
+                    val buffer = ByteArray(bufferSize)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        out.write(buffer, 0, read)
+                        written += read
+                    }
+                }
+            }
+            out.flush()
+        }
+        check(written == expectedTotalBytes) {
+            "Birleştirilen boyut uyuşmuyor: $written != $expectedTotalBytes"
+        }
+        moveFileAtomically(tmp, targetFile)
+        published = true
+    } catch (t: Throwable) {
+        if (!published) {
+            runCatching { tmp.delete() }
+        }
+        throw t
+    }
+    // Yayın tamam: artık segmentler ve cfg güvenle silinebilir.
+    runCatching { configFile?.delete() }
+    segments.forEach { segment -> runCatching { segment.delete() } }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 internal suspend fun copyToFileCancellable(
     target: File,
@@ -1530,4 +1608,16 @@ internal fun resolveCacheTargetFromStaging(
         copyIndex++
     }
     return resolvedTarget
+}
+
+// WP-09 (sınıf 1): suspend DAO/ağ çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla yutulur/default döner.
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 }

@@ -6,6 +6,7 @@ import android.os.Build
 import com.ysiken.music.core.player.audio.EqSettings
 import com.ysiken.music.data.sync.SyncResult
 import com.ysiken.music.data.sync.SyncScope
+import com.ysiken.music.domain.model.ThemeModeId
 import com.ysiken.music.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,10 @@ data class AppSettings(
     /** Görev K — yüzen tanıma baloncuğu (Shazam tarzı overlay) açık mı?
      *  Kullanıcı niyeti; gerçek çalışma durumu RecognitionSession.serviceRunning. */
     val floatingRecognition: Boolean = false,
+    /** Shazam tanıması için ses imzasının amp.shazam.com'a AĞ ile gönderilmesine
+     *  açık kullanıcı rızası. Varsayılan KAPALI: rıza yokken tanıma istemcisine
+     *  hiç gidilmez (bkz. SongRecognitionManager.recognize). */
+    val shazamConsent: Boolean = false,
     val offlineMode: Boolean = false,
     // VKontakte oturum durumu
     // REV9 Görev 7 (2026-10-06): `vkUser` ölü alanı SİLİNDİ (REV8 K8) — hiçbir
@@ -159,8 +164,9 @@ class SettingsRepository @Inject constructor(
                 videoQuality = prefs.getInt(KEY_VIDEO_QUALITY, -1).takeIf { it > 0 },
                 showListenHistory = prefs.getBoolean(KEY_LISTEN_HISTORY, true),
                 continueAfterTaskRemoved = prefs.getBoolean(KEY_CONTINUE_AFTER_TASK_REMOVED, true),
-                themeMode = prefs.getString(KEY_THEME_MODE, "RED")?.let { com.ysiken.music.ui.theme.AppThemeMode.fromId(it).id } ?: "RED",
+                themeMode = ThemeModeId.canonicalId(prefs.getString(KEY_THEME_MODE, ThemeModeId.DEFAULT.id)),
                 floatingRecognition = prefs.getBoolean(KEY_FLOATING_RECOGNITION, false),
+                shazamConsent = prefs.getBoolean(KEY_SHAZAM_CONSENT, false),
                 offlineMode = resolvedOfflineMode,
                 vkConnected = prefs.getBoolean(KEY_VK_CONNECTED, false),
                 // P1-5: Keystore çözme/migrasyon constructor'da YAPILMAZ;
@@ -338,6 +344,13 @@ class SettingsRepository @Inject constructor(
     fun setFloatingRecognition(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FLOATING_RECOGNITION, enabled).apply()
         _settings.value = _settings.value.copy(floatingRecognition = enabled)
+    }
+
+    /** Shazam ağ rızası tercihi (varsayılan KAPALI). Rıza verilmeden
+     *  SongRecognitionManager amp.shazam.com'a hiç gitmez. */
+    fun setShazamConsent(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHAZAM_CONSENT, enabled).apply()
+        _settings.value = _settings.value.copy(shazamConsent = enabled)
     }
 
     fun setOfflineMode(enabled: Boolean) {
@@ -563,6 +576,7 @@ class SettingsRepository @Inject constructor(
         const val LEGACY_KEY_TG_API_HASH = "tg_api_hash"
         const val KEY_JAM_DISPLAY_NAME = "jam_display_name"
         const val KEY_FLOATING_RECOGNITION = "floating_recognition"
+        const val KEY_SHAZAM_CONSENT = "shazam_consent"
         private const val KEY_OFFLINE_MODE = "offline_mode"
         private const val KEY_CONNECTIVITY_MODE = "connectivity_mode"
         private const val KEY_PREVIOUS_CONNECTIVITY_MODE = "previous_connectivity_mode"

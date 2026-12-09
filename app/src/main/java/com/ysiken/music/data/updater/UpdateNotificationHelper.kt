@@ -63,7 +63,7 @@ class UpdateNotificationHelper @Inject constructor(
         val contentText = "Yeni sürüm yayında: v${info.latestVersion}$sizeMb. Yenilikleri keşfetmek için dokunun."
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Ysiken Music Güncellemesi")
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(

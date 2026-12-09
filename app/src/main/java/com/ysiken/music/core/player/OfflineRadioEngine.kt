@@ -4,6 +4,7 @@ import com.ysiken.music.core.database.SongEntity
 import com.ysiken.music.data.repository.FeedbackRepository
 import com.ysiken.music.domain.model.Song
 import com.ysiken.music.domain.repository.LibraryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -31,7 +32,9 @@ class OfflineRadioEngine @Inject constructor(
     ): List<Song> = withContext(Dispatchers.IO) {
         if (limit <= 0) return@withContext emptyList()
 
+        // WP-09: iptal yutulmaz; diğer hatalarda boş liste fallback'i korunur.
         val downloaded = runCatching { libraryRepository.downloadedSongsOnce() }
+            .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptyList())
             .filter { it.downloaded && !it.hidden }
 
@@ -43,7 +46,9 @@ class OfflineRadioEngine @Inject constructor(
         val extraPlayableIds = playableIndex.awaitInitialSnapshot().filter { it !in byId }
         if (extraPlayableIds.isNotEmpty()) {
             extraPlayableIds.chunked(500).forEach { chunk ->
+                // WP-09: iptal yutulmaz; diğer hatalarda boş liste fallback'i korunur.
                 val entities = runCatching { libraryRepository.getSongsByIds(chunk) }
+                    .onFailure { if (it is CancellationException) throw it }
                     .getOrDefault(emptyList())
                 for (entity in entities) {
                     if (!entity.hidden) {
@@ -55,10 +60,14 @@ class OfflineRadioEngine @Inject constructor(
 
         if (byId.isEmpty()) return@withContext emptyList()
 
-        val seed = byId[seedVideoId] ?: runCatching { libraryRepository.songById(seedVideoId) }.getOrNull()
+        // WP-09: iptal yutulmaz; diğer hatalarda null/boş küme fallback'i korunur.
+        val seed = byId[seedVideoId] ?: runCatching { libraryRepository.songById(seedVideoId) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
         val coOccurringIds = runCatching {
             libraryRepository.coOccurringPlaylistVideoIds(seedVideoId).toSet()
-        }.getOrDefault(emptySet())
+        }.onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptySet())
 
         val firstPass = scoreOfflineCandidates(
             seed = seed,

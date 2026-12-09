@@ -15,6 +15,7 @@
         <exclude domain="file" path="auth/" />
         <exclude domain="file" path="covers/" />
         <exclude domain="file" path="songs/" />
+        <exclude domain="file" path="updates/" />
         <exclude domain="root" path="app_webview/" />
         <exclude domain="root" path="app_textures/" />
     </cloud-backup>
@@ -24,6 +25,7 @@
         <exclude domain="file" path="auth/" />
         <exclude domain="file" path="covers/" />
         <exclude domain="file" path="songs/" />
+        <exclude domain="file" path="updates/" />
         <exclude domain="root" path="app_webview/" />
         <exclude domain="root" path="app_textures/" />
     </device-transfer>

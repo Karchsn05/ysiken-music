@@ -34,7 +34,8 @@ class StorageExporter @Inject constructor(
                 val ext = source.extension.ifBlank { "m4a" }
                 val fileName = "${safeFileName(artist)} - ${safeFileName(title)}.$ext"
                 exportViaMediaStore(source, fileName, ext, artist, title)
-            }
+            // WP-09 (sınıf 1): CE Result.failure'a çevrilmez; diğer hatalar Result olarak döner.
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
 
     private fun exportViaMediaStore(source: File, fileName: String, ext: String, artist: String, title: String): Uri {

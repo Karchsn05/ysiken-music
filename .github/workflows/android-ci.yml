@@ -3,6 +3,7 @@ name: Android CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "app/**"
       - "rust-core/**"
@@ -58,3 +59,177 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+  # WP-11 — Release (yalnız v* tag):
+  # - release job'u windows-latest koşar: scripts/sign_release.ps1 Windows
+  #   yollarına bağımlıdır (%LOCALAPPDATA%\Android\Sdk\build-tools\37.0.0\
+  #   apksigner.bat, %USERPROFILE%\.android\debug.keystore, ters bölü yolları).
+  #   Bu yüzden release'te "./gradlew" yerine Windows eşdeğeri
+  #   ".\gradlew.bat" kullanılır.
+  # - Secret'lar job/step `if` içinde doğrudan kullanılmaz (secrets bağlamı
+  #   `if` koşullarında güvenilir değildir); bunun yerine ilk adım env üzerinden
+  #   kontrol yapar, sonucu output'a yazar ve kalan adımlar ona göre atlanır.
+  #   Değerler asla loglanmaz/echo edilmez.
+  release:
+    name: Release (tag v*)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Check release secrets (skip silently if absent)
+        id: guard
+        shell: pwsh
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          $hasSecrets = (-not [string]::IsNullOrWhiteSpace($env:RELEASE_KEYSTORE_BASE64)) -and `
+            (-not [string]::IsNullOrWhiteSpace($env:RELEASE_STORE_PASSWORD)) -and `
+            (-not [string]::IsNullOrWhiteSpace($env:RELEASE_KEY_ALIAS))
+          if ($hasSecrets) {
+            "has_secrets=true" >> $env:GITHUB_OUTPUT
+          } else {
+            "has_secrets=false" >> $env:GITHUB_OUTPUT
+            Write-Host "::notice::release skipped: release secrets (RELEASE_*) are not configured"
+          }
+
+      - name: Checkout
+        if: steps.guard.outputs.has_secrets == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        if: steps.guard.outputs.has_secrets == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        if: steps.guard.outputs.has_secrets == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK 37 / NDK
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          ("y`n" * 50) | sdkmanager --licenses
+          & sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724"
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed ($LASTEXITCODE)" }
+
+      - name: Decode release keystore and write keystore.properties
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          # Opsiyonel: tanımlı değilse store parolası kullanılır (bkz. handoff).
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $keyStorePath = Join-Path $env:GITHUB_WORKSPACE "release.keystore"
+          [System.IO.File]::WriteAllBytes($keyStorePath, [Convert]::FromBase64String($env:RELEASE_KEYSTORE_BASE64))
+          $keyPassword = $env:RELEASE_KEY_PASSWORD
+          if ([string]::IsNullOrWhiteSpace($keyPassword)) { $keyPassword = $env:RELEASE_STORE_PASSWORD }
+          $lines = @(
+            "storeFile=release.keystore",
+            "storePassword=$env:RELEASE_STORE_PASSWORD",
+            "keyAlias=$env:RELEASE_KEY_ALIAS",
+            "keyPassword=$keyPassword"
+          )
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $propsPath = Join-Path $env:GITHUB_WORKSPACE "keystore.properties"
+          [System.IO.File]::WriteAllLines($propsPath, $lines, $utf8NoBom)
+          Write-Host "release keystore + keystore.properties prepared"
+
+      - name: Ensure debug keystore for lineage signing
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        env:
+          # Opsiyonel (sign_release.ps1 başlığı): varsa lineage sürekliliği için
+          # gerçek eski debug keystore kullanılır, yoksa geçici üretilir.
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $debugDir = Join-Path $env:USERPROFILE ".android"
+          $debugKs = Join-Path $debugDir "debug.keystore"
+          if (-not [string]::IsNullOrWhiteSpace($env:DEBUG_KEYSTORE_BASE64)) {
+            New-Item -ItemType Directory -Force -Path $debugDir | Out-Null
+            [System.IO.File]::WriteAllBytes($debugKs, [Convert]::FromBase64String($env:DEBUG_KEYSTORE_BASE64))
+            Write-Host "debug keystore decoded from secret"
+          } elseif (-not (Test-Path $debugKs)) {
+            New-Item -ItemType Directory -Force -Path $debugDir | Out-Null
+            & keytool -genkeypair -v -storetype PKCS12 -keystore $debugKs -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            if ($LASTEXITCODE -ne 0) { throw "debug keystore generation failed ($LASTEXITCODE)" }
+            Write-Host "ephemeral debug keystore generated"
+          }
+
+      - name: Assemble release APKs
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          & .\gradlew.bat --no-parallel :app:assembleRelease
+          if ($LASTEXITCODE -ne 0) { throw "assembleRelease failed ($LASTEXITCODE)" }
+
+      - name: Sign release (lineage + SHA256SUMS)
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          & pwsh -File scripts/sign_release.ps1 -Version $version
+          if ($LASTEXITCODE -ne 0) { throw "sign_release.ps1 failed ($LASTEXITCODE)" }
+
+      - name: Upload release artifact
+        if: steps.guard.outputs.has_secrets == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to GitHub Release
+        if: steps.guard.outputs.has_secrets == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          $tag = $env:GITHUB_REF_NAME
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            & gh release create $tag --verify-tag --title $tag --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
+          $files = (Get-ChildItem -Path "dist/release" -File | Select-Object -ExpandProperty FullName)
+          if (-not $files) { throw "dist/release altında yüklenecek dosya yok" }
+          & gh release upload $tag $files --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+
+      - name: Clean up secret files
+        if: always()
+        shell: pwsh
+        run: |
+          $targets = @()
+          if ($env:GITHUB_WORKSPACE) {
+            $targets += Join-Path $env:GITHUB_WORKSPACE "release.keystore"
+            $targets += Join-Path $env:GITHUB_WORKSPACE "keystore.properties"
+          }
+          if ($env:USERPROFILE) {
+            $targets += Join-Path $env:USERPROFILE ".android\debug.keystore"
+          }
+          foreach ($target in $targets) {
+            Remove-Item $target -Force -ErrorAction SilentlyContinue
+          }
+          if ($env:TEMP) {
+            Get-ChildItem -Path $env:TEMP -Filter "ysiken_sign_*.txt" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "::notice::release secret files cleaned"

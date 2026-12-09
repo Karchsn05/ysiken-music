@@ -5,6 +5,7 @@ import com.ysiken.music.core.network.EffectiveNetworkState
 import com.ysiken.music.core.network.Innertube
 import com.ysiken.music.core.network.parser.PlayerResult
 import com.ysiken.music.domain.model.PlayerStream
+import com.ysiken.music.domain.model.QueuePage
 import com.ysiken.music.domain.model.SearchResult
 import com.ysiken.music.domain.model.Shelf
 import com.ysiken.music.domain.model.Song
@@ -20,23 +21,23 @@ class MusicRepositoryImpl @Inject constructor(
 ) : MusicRepository {
 
     override suspend fun search(query: String, params: String?): Result<SearchResult> =
-        runCatching { innertube.search(query, params) }
+        runCatchingCancellable { innertube.search(query, params) }
 
     override suspend fun searchSuggestions(query: String): Result<List<String>> =
-        runCatching { innertube.searchSuggestions(query) }
+        runCatchingCancellable { innertube.searchSuggestions(query) }
 
     override suspend fun searchFiltered(query: String, params: String): Result<Shelf?> =
-        runCatching { innertube.searchFiltered(query, params) }
+        runCatchingCancellable { innertube.searchFiltered(query, params) }
 
     override suspend fun searchContinuation(continuation: String, params: String): Result<Shelf?> =
-        runCatching { innertube.searchContinuation(continuation, params) }
+        runCatchingCancellable { innertube.searchContinuation(continuation, params) }
 
     override suspend fun resolveStream(
         videoId: String,
         wantVideo: Boolean,
         audioQuality: String?,
     ): Result<PlayerStream> =
-        runCatching {
+        runCatchingCancellable {
             val isMeteredDataSaver = connectivityPolicy?.state?.value == EffectiveNetworkState.METERED_DATA_SAVER
             // Muxed klip formatları yalnız WEB_REMIX player yanıtında gelir;
             // klip istenirse player çağrısı WEB_REMIX'i zorlar (veri tasarrufu kapalıysa).
@@ -70,7 +71,7 @@ class MusicRepositoryImpl @Inject constructor(
         }
 
     override suspend fun videoQualities(videoId: String): List<Int> =
-        runCatching {
+        runCatchingCancellable {
             innertube.player(videoId, wantMuxed = true)
                 .formats
                 .filter { it.hasVideo }
@@ -80,30 +81,30 @@ class MusicRepositoryImpl @Inject constructor(
         }.getOrDefault(emptyList())
 
     override suspend fun viewCount(videoId: String): Result<Long> =
-        runCatching { innertube.player(videoId).viewCount }
+        runCatchingCancellable { innertube.player(videoId).viewCount }
 
     override suspend fun resolveSong(videoId: String): Song? =
-        runCatching { innertube.resolveSong(videoId) }.getOrNull()
+        runCatchingCancellable { innertube.resolveSong(videoId) }.getOrNull()
 
     override suspend fun radio(videoId: String): List<Song> =
-        runCatching { innertube.radio(videoId).songs }.getOrDefault(emptyList())
+        runCatchingCancellable { innertube.radio(videoId).songs }.getOrDefault(emptyList())
 
     override suspend fun radioPage(
         videoId: String,
         mode: com.ysiken.music.domain.model.RadioMode,
         continuation: String?,
-    ): com.ysiken.music.core.network.parser.NextParser.QueuePage =
-        runCatching { innertube.radio(videoId, mode, continuation) }
-            .getOrDefault(com.ysiken.music.core.network.parser.NextParser.QueuePage(emptyList(), null))
+    ): QueuePage =
+        runCatchingCancellable { innertube.radio(videoId, mode, continuation) }
+            .getOrDefault(QueuePage(emptyList(), null))
 
     override suspend fun artistRadio(
         artistBrowseId: String,
-    ): com.ysiken.music.core.network.parser.NextParser.QueuePage =
-        runCatching { innertube.artistRadio(artistBrowseId) }
-            .getOrDefault(com.ysiken.music.core.network.parser.NextParser.QueuePage(emptyList(), null))
+    ): QueuePage =
+        runCatchingCancellable { innertube.artistRadio(artistBrowseId) }
+            .getOrDefault(QueuePage(emptyList(), null))
 
     override suspend fun browse(browseId: String): Result<com.ysiken.music.domain.model.BrowseResult?> =
-        runCatching { innertube.browse(browseId) }
+        runCatchingCancellable { innertube.browse(browseId) }
 
     companion object {
         /**
@@ -155,5 +156,17 @@ class MusicRepositoryImpl @Inject constructor(
                 else -> pool.last()
             }
         }
+    }
+}
+
+// WP-09 (sınıf 1): suspend Innertube çağrılarında CancellationException yutulmaz;
+// diğer hatalar eski runCatching davranışıyla Result/default'a çevrilir.
+private inline fun <R> runCatchingCancellable(block: () -> R): Result<R> {
+    return try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 }

@@ -24,6 +24,7 @@ import com.ysiken.music.domain.repository.LibraryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.ysiken.music.di.ApplicationScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -258,6 +259,7 @@ class AppViewModel @Inject constructor(
         if (key.isEmpty()) return null
         artistBrowseIdMemo.positive(key)?.let { return it }
         runCatching { libraryRepository.songById(videoId)?.artistBrowseId }
+            .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal ağ çözümlemesine düşmez
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { fromLibrary ->
                 artistBrowseIdMemo.recordPositive(key, fromLibrary)
                 return fromLibrary
@@ -272,7 +274,8 @@ class AppViewModel @Inject constructor(
                     search = { query -> musicRepository.search(query) },
                 )
             }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal negatif önbelleğe yazılmaz
+            .getOrNull()
         if (!found.isNullOrBlank()) {
             artistBrowseIdMemo.recordPositive(key, found)
         } else {
@@ -319,7 +322,9 @@ class AppViewModel @Inject constructor(
         // Startup reconciliation: a "downloaded" row without its file on disk
         // (user/system deleted it) must not keep showing as available offline.
         ioScope.launch {
-            val stale = runCatching { libraryRepository.reconcileDownloads() }.getOrDefault(0)
+            val stale = runCatching { libraryRepository.reconcileDownloads() }
+                .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal yutulmaz
+                .getOrDefault(0)
             if (stale > 0) android.util.Log.i("AppViewModel", "Reconciled $stale stale downloads")
         }
 
@@ -360,7 +365,8 @@ class AppViewModel @Inject constructor(
                         // Yerel kitaplıktan veya resolveArtistBrowseId üzerinden best-effort çözümle.
                         val direct = runCatching {
                             libraryRepository.songById(np.videoId)?.artistBrowseId
-                        }.getOrNull()?.trim().orEmpty()
+                        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal çözümlemeyi sürdürmez
+                            .getOrNull()?.trim().orEmpty()
                         val browseId = direct.ifEmpty {
                             resolveArtistBrowseId(np.videoId, artist).orEmpty()
                         }
@@ -546,7 +552,9 @@ class AppViewModel @Inject constructor(
             val browseId = song.artistBrowseId?.trim().orEmpty()
                 .ifEmpty { resolveArtistBrowseId(song.videoId, song.artist).orEmpty() }
             if (browseId.isEmpty()) return@launch
-            val follows = runCatching { followRepository.followedAll.first() }.getOrDefault(emptyList())
+            val follows = runCatching { followRepository.followedAll.first() }
+                .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal takip yazımına düşmez
+                .getOrDefault(emptyList())
             if (follows.any { it.artistId == browseId }) {
                 followRepository.unfollow(browseId)
                 _toast.value = "«${song.artist}» takipten çıkarıldı"
@@ -567,7 +575,9 @@ class AppViewModel @Inject constructor(
         val artist = np.artist.trim()
         if (artist.isEmpty()) return
         ioScope.launch {
-            val follows = runCatching { followRepository.followedAll.first() }.getOrDefault(emptyList())
+            val follows = runCatching { followRepository.followedAll.first() }
+                .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal takip yazımına düşmez
+                .getOrDefault(emptyList())
             val matched = follows.filter { it.name.trim().equals(artist, ignoreCase = true) }
             if (matched.isNotEmpty()) {
                 matched.forEach { followRepository.unfollow(it.artistId) }
@@ -575,7 +585,8 @@ class AppViewModel @Inject constructor(
             } else {
                 val direct = runCatching {
                     libraryRepository.songById(np.videoId)?.artistBrowseId
-                }.getOrNull()?.trim().orEmpty()
+                }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal çözümlemeyi sürdürmez
+                    .getOrNull()?.trim().orEmpty()
                 val browseId = direct.ifEmpty {
                     resolveArtistBrowseId(np.videoId, artist).orEmpty()
                 }
@@ -608,7 +619,8 @@ class AppViewModel @Inject constructor(
         if (name.isEmpty()) return
         val sameName = runCatching {
             followRepository.sameNameExisting(name, excludeId = browseId)
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal takip yazımına düşmez
+            .getOrDefault(emptyList())
         if (sameName.isEmpty()) {
             followRepository.follow(browseId, name, followThumbOf(song))
             _toast.value = "«$name» takip edildi"
@@ -747,7 +759,8 @@ class AppViewModel @Inject constructor(
                 songArtist = song.artist,
                 songDurationSec = song.durationSec,
             )
-        }.getOrDefault(false)
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal indirme kuyruğuna düşmez
+            .getOrDefault(false)
         if (hiFiNeighborOnDisk) {
             android.util.Log.i("AppViewModel", "autoEnqueue skip: Hi-Fi kopyası diskte (${song.videoId})")
             return
@@ -766,7 +779,8 @@ class AppViewModel @Inject constructor(
             // İNDİRMEZ (güvenli taraf).
             val autoDownload = runCatching {
                 libraryRepository.playlists().first().firstOrNull { it.id == id }?.autoDownload
-            }.getOrNull() ?: false
+            }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal false fallback'ine/toast'a düşmez
+                .getOrNull() ?: false
             if (autoDownload) {
                 autoEnqueueDownloadIfMissing(song)
             }
@@ -785,7 +799,8 @@ class AppViewModel @Inject constructor(
                 libraryRepository.playlists().first().firstOrNull { it.id == playlist.id }?.autoDownload
                 // REV9 K-1: anahtar okunamazsa İNDİRME (fallback false — eski
                 // davranışın tersi; bayat entity değeri de kullanılmaz).
-            }.getOrNull() ?: false
+            }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal false fallback'ine/toast'a düşmez
+                .getOrNull() ?: false
             if (autoDownload) {
                 autoEnqueueDownloadIfMissing(song)
             }
@@ -825,7 +840,8 @@ class AppViewModel @Inject constructor(
         libraryRepository.addToPlaylistBatch(playlistId, songs)
         val autoDownload = runCatching {
             libraryRepository.playlists().first().firstOrNull { it.id == playlistId }?.autoDownload
-        }.getOrNull() ?: false
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal toplu indirmeye düşmez
+            .getOrNull() ?: false
         if (autoDownload) {
             // K7 — şarkı-başına tarama YOK: kuyrukta/aktif kümesi + indirilen
             // satırlar BİR KEZ okunur, döngü yalnız küme-üyelik sorgular.
@@ -833,7 +849,9 @@ class AppViewModel @Inject constructor(
                 .filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING }
                 .map { it.videoId }
                 .toSet()
-            val downloadedRows = runCatching { libraryRepository.downloadedSongsOnce() }.getOrDefault(emptyList())
+            val downloadedRows = runCatching { libraryRepository.downloadedSongsOnce() }
+                .onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal toplu indirmeye düşmez
+                .getOrDefault(emptyList())
             val downloadedNow = downloadedRows.map { it.videoId }.toSet()
             songs.forEach { song ->
                 if (song.videoId in downloadedNow || song.videoId in inFlight) return@forEach
@@ -944,7 +962,8 @@ class AppViewModel @Inject constructor(
                     durationSecB = entity?.durationSec ?: song.durationSec,
                 )
             }
-        }.getOrDefault(true)
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal silme planlamasına düşmez
+            .getOrDefault(true)
         val deleteFile = shouldDeleteDownloadedFile(
             otherCount,
             downloaded = entity?.downloaded == true,
@@ -1121,7 +1140,8 @@ internal fun startRadioPipeline(
     scope.launch {
         var radio = runCatching {
             kotlinx.coroutines.withContext(Dispatchers.IO) { musicRepository.radio(song.videoId) }
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is CancellationException) throw it } // WP-09 S1: iptal kuyruğa eklemeye düşmez
+            .getOrDefault(emptyList())
 
         if (radio.isEmpty() && offlineRadioEngine != null) {
             radio = offlineRadioEngine.generateLocalRadio(song.videoId, setOf(song.videoId), 15)
